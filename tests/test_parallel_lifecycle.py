@@ -208,6 +208,44 @@ class HostFixture(unittest.TestCase):
 
 
 class DeploymentTransitions(HostFixture):
+    def test_upgrade_after_common_backend_was_updated_and_restore_prior_entrance(self):
+        previous = self.setup_managed()
+        previous_link = os.readlink(self.base / 'current')
+        name = 'usr/local/lib/woowtech-cockpit-backup/woowbackup/core.py'
+        backend = self.put(self.host / name, b'new trusted backend')
+        meta_path = previous / 'receipt.json'
+        meta = json.loads(meta_path.read_text())
+        meta['backend_hashes'] = {name: m.digest(b'old trusted backend')}
+        meta_path.write_text(json.dumps(meta))
+        current_hashes = {name: m.digest(backend.read_bytes())}
+        with patch.object(m, 'backend_hashes', return_value=current_hashes), patch.object(m, 'verify', return_value={'status': 'verified'}):
+            m.install(self.c)
+        active = (self.base / 'current').resolve()
+        record = json.loads((self.base / 'transactions' / (active.name + '.json')).read_text())
+        self.assertEqual(record['previous'], previous_link)
+        m.restore(self.c, record)
+        self.assertEqual(os.readlink(self.base / 'current'), previous_link)
+        self.assertEqual(backend.read_bytes(), b'new trusted backend')
+
+    def test_changed_backend_after_upgrade_blocks_rollback_before_service_change(self):
+        previous = self.setup_managed()
+        name = 'usr/local/lib/woowtech-cockpit-backup/woowbackup/core.py'
+        backend = self.put(self.host / name, b'trusted backend')
+        meta_path = previous / 'receipt.json'
+        meta = json.loads(meta_path.read_text())
+        meta['backend_hashes'] = {name: m.digest(b'older backend')}
+        meta_path.write_text(json.dumps(meta))
+        with patch.object(m, 'backend_hashes', return_value={name: m.digest(backend.read_bytes())}), patch.object(m, 'verify', return_value={'status': 'verified'}):
+            m.install(self.c)
+        active = (self.base / 'current').resolve()
+        record = json.loads((self.base / 'transactions' / (active.name + '.json')).read_text())
+        backend.write_bytes(b'unexpected modification')
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, 'Previous release'):
+            m.restore(self.c, record)
+        self.assertEqual(self.calls, [])
+        self.assertEqual((self.base / 'current').resolve(), active)
+
     def test_external_quadlet_rewrite_rejects_upgrade_before_any_mutation(self):
         self.setup_managed()
         self.qpath.write_bytes(b'[Container]\nContainerName=apporo-cockpit-pwa\n'
