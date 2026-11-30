@@ -76,7 +76,7 @@ sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py install \
 sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py verify --instance apporo
 ```
 
-`plan` 讀取設定、檢查來源乾淨及後端 bytes parity，輸出來源與預定寫入位置；不執行安裝，也不代表 public 路由或瀏覽器功能已驗收。`install` 產生獨立品牌檔案、驗證 nginx，使用 transaction journal 切換入口並執行驗證。後端不一致時先處理共同層，不能跳過 parity。
+`plan` 讀取設定、檢查來源乾淨及後端 bytes parity，輸出來源與預定寫入位置；不執行安裝，也不代表 public 路由或瀏覽器功能已驗收。`install` 產生獨立品牌檔案、驗證 nginx，使用 transaction journal 切換入口並執行驗證。後端不一致時先處理共同層，不能跳過 parity。若共同後端已先升到這份來源，而舊入口仍記錄前一版後端，升級會以新版來源驗證共同後端，仍檢查舊入口的所有檔案、權限與回復快照。
 
 root 產物位於 `/etc/cockpit/parallel-ingress/apporo/releases/<release>/`，`current` 指向目前 release，`transactions/` 保存入口交易。使用者 Quadlet 是 `apporo-cockpit-pwa.container`；兩個 root units 為 `cockpit-apporo-pi-public.service` 與 `cockpit-apporo-pi-local.service`。這些入口 gateway 使用同一 Cockpit／Pi upstream，不建立新帳號、資料庫或應用 secrets。
 
@@ -107,7 +107,9 @@ public 入口由既有、受信任的 Cloudflare HTTPS 路由連到該主機的 
 sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py rollback --instance apporo
 ```
 
-rollback 依該 instance 的 transaction journal 還原入口 release、Quadlet、Pi units、服務狀態及受管理的 Cockpit 設定，可能重啟相關入口／Cockpit。它只回退這次 UI／入口設定交易，不還原應用資料、對話、備份檔、Secret、共同 engine 或全域品牌；也不回退 Cloudflare policy／DNS／Tunnel。若受管理檔案在安裝後被另行修改，或前一 release 已不符合共同後端，必須先處理差異，不能覆寫檔案硬退。
+rollback 依該 instance 的 transaction journal 還原入口 release、Quadlet、Pi units、服務狀態及受管理的 Cockpit 設定，可能重啟相關入口／Cockpit。它只回退這次 UI／入口設定交易，不還原應用資料、對話、備份檔、Secret、共同 engine 或全域品牌；也不回退 Cloudflare policy／DNS／Tunnel。若受管理檔案在安裝後被另行修改，或共同後端不符合回退所要求的版本，必須先處理差異，不能覆寫檔案硬退。
+
+若升級前共同後端已是新版，回退會還原舊入口並保留升級前已存在的新版共同後端；只有共同後端仍與交易紀錄完全一致才允許回退。舊入口的原始 receipt 仍記錄舊後端，因此回退後的 `verify` 會報告後端不一致，應盡快重新完成入口升級。
 
 並行入口與共同後端升級應使用相容來源並分開記錄驗收。保留既有設備資料和入口，不代表提供租戶隔離或零中斷保證；本文件與樣板本身也不代表特定設備已完成實機驗收。
 

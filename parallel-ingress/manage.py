@@ -187,8 +187,11 @@ def install(c):
     if os.geteuid()!=0:raise ValueError('install requires sudo')
     meta=metadata(c)
     base,qpath=paths(c)
-    previous=validate_current(c)
+    # A common backend may have been upgraded while this entrance still serves an
+    # older release. Only trust the backend if it matches this clean source;
+    # still audit every old entrance asset, unit and rollback snapshot.
     hashes=backend_hashes()
+    previous=validate_current(c, backend_override=hashes)
     node=Path(c['node_path'])
     if not node.is_file() or not node.stat().st_mode&0o111:
         raise ValueError('Node must be root-owned and not writable by others')
@@ -226,11 +229,13 @@ def install(c):
     additions=[c['public_origin'],c['public_origin'].replace('https:','wss:',1),f"http://127.0.0.1:{c['listen_port']}"]
     changed=origins(old,additions).encode()
     units=[Path('/etc/systemd/system')/n for n in unit_names(c)]
-    record={'config':c,'release':release_id,'previous':previous,
+    # Restore the entrance against the same backend that was live before the
+    # switch. Refuse rollback if those backend bytes later change.
+    record={'config':c,'release':release_id,'previous':previous, 'rollback_backend_hashes':hashes,
             'before':snapshot([qpath,conf,*units]),'service_state':service_state(c)}
     # Other writers may not take our lock. Never record their unrelated files
     # as the rollback state for the managed release checked before rendering.
-    if validate_current(c)!=previous:
+    if backend_hashes()!=hashes or validate_current(c, backend_override=hashes)!=previous:
         raise ValueError('Managed current deployment drift: current release changed during preparation')
     validate_previous(base,record)
     journal=base/'transactions'/f'{release_id}.json'
@@ -268,7 +273,7 @@ def current(instance):
     return base,target,meta,c
 
 
-def audit_receipt(target,meta):
+def audit_receipt(target,meta,backend_override=None):
     drift=[]
     actual={str(p.relative_to(target)) for p in target.rglob('*') if p.is_file() and p.name!='receipt.json'}
     if actual!=set(meta['files']):drift.append('release inventory')
@@ -280,7 +285,7 @@ def audit_receipt(target,meta):
     for name,h in {**meta['files']}.items():
         p=target/name
         if not p.is_file() or digest(p.read_bytes())!=h:drift.append(name)
-    backend=meta['backend_hashes']
+    backend=meta['backend_hashes'] if backend_override is None else backend_override
     prefix='usr/local/lib/woowtech-cockpit-backup/'
     installed={p.relative_to('/').as_posix() for p in (Path('/')/prefix).rglob('*.py')}
     if installed!={n for n in backend if n.startswith(prefix)}:drift.append('backend inventory')
@@ -309,7 +314,7 @@ def installed_file_drift(target,c,before=None):
     return drift
 
 
-def validate_current(c):
+def validate_current(c,backend_override=None):
     """Preflight managed state without requiring an active frontend or Pi unit."""
     base,_=paths(c)
     link=base/'current'
@@ -322,7 +327,7 @@ def validate_current(c):
         if installed['owner']!=c['owner']:
             raise ValueError('managed instance owner cannot change during upgrade')
         target=base/previous
-        drift=audit_receipt(target,meta)+installed_file_drift(target,installed)
+        drift=audit_receipt(target,meta,backend_override=backend_override)+installed_file_drift(target,installed)
         if not link.is_symlink() or os.readlink(link)!=previous:drift.append('current release changed')
         if drift:raise ValueError(', '.join(drift))
     except (OSError,ValueError,KeyError,TypeError) as error:
@@ -336,7 +341,7 @@ def validate_previous(base,record):
     if not re.fullmatch(r'releases/[0-9TZ]+',previous):raise ValueError('Invalid previous release')
     target=base/previous
     meta=json.loads((target/'receipt.json').read_text())
-    drift=audit_receipt(target,meta)
+    drift=audit_receipt(target,meta,backend_override=record.get('rollback_backend_hashes'))
     if drift:raise ValueError('Previous release no longer matches the common backend or trusted assets: '+', '.join(drift))
     drift=installed_file_drift(target,config(meta['config']),record['before'])
     if drift:raise ValueError('Rollback snapshot differs from the previous managed release: '+', '.join(drift))
