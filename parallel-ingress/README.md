@@ -107,7 +107,7 @@ public 入口由既有、受信任的 Cloudflare HTTPS 路由連到該主機的 
 sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py rollback --instance apporo
 ```
 
-rollback 依該 instance 的 transaction journal 還原入口 release、Quadlet、Pi units、服務狀態及受管理的 Cockpit 設定，可能重啟相關入口／Cockpit。它只回退這次 UI／入口設定交易，不還原應用資料、對話、備份檔、Secret、共同 engine 或全域品牌；也不回退 Cloudflare policy／DNS／Tunnel。若受管理檔案在安裝後被另行修改，或前一 release 已不符合共同後端，必須先處理差異，不能覆寫檔案硬退。
+rollback 依該 instance 的 transaction journal 還原入口 release、Quadlet、Pi units、服務狀態及受管理的 Cockpit 設定，可能重啟相關入口／Cockpit。它只回退這次 UI／入口設定交易，不還原應用資料、對話、備份檔、Secret、共同 engine 或全域品牌；也不回退 Cloudflare policy／DNS／Tunnel。若受管理檔案在安裝後被另行修改，或共同後端不符合回退所要求的版本，必須先處理差異，不能覆寫檔案硬退。
 
 若升級前共同後端已是新版，回退會還原舊入口並保留升級前已存在的新版共同後端；只有共同後端仍與交易紀錄完全一致才允許回退。舊入口的原始 receipt 仍記錄舊後端，因此回退後的 `verify` 會報告後端不一致，應盡快重新完成入口升級。
 
