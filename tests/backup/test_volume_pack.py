@@ -101,6 +101,8 @@ class VolumePackTests(unittest.TestCase):
             for member in rows:
                 self.assertEqual(int(Decimal(member.pax_headers['mtime']) * 10**9), STAMP, member.name)
                 self.assertEqual((member.uid, member.gid), (os.getuid(), os.getgid()))
+                self.assertFalse({'atime', 'ctime'} & member.pax_headers.keys(),
+                                 'export only metadata the unchanged native volume format can restore')
             indexed = {m.name: m for m in rows}
             self.assertTrue(indexed['./a-hardlink'].isreg())
             self.assertEqual(indexed['./z-original'].linkname, './a-hardlink')

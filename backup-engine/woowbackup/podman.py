@@ -470,7 +470,11 @@ def op_packvol(path):
         # A volume's top directory belongs to volume create, not to this archive. Stream its children as NUL
         # names (including dotfiles); no shell, argv-size limit, option interpretation, or temporary tar/list.
         # GNU tar retains ns PAX mtime, hard links and user xattrs, unlike podman volume export's integer mtime.
-        with subprocess.Popen(pack_argv() + ['--sort=name', '--null', '--verbatim-files-from', '--files-from=-'],
+        # The native volume format retains mtime and user xattrs; atime/ctime have never been restorable
+        # (nested._volume_info drops them). Do not introduce those volatile, unrepresentable fields into the
+        # producer: a read changes atime and extraction necessarily changes ctime. Keep the exact ns mtime.
+        with subprocess.Popen(pack_argv() + ['--pax-option=delete=atime,delete=ctime', '--sort=name',
+                                            '--null', '--verbatim-files-from', '--files-from=-'],
                               stdin=subprocess.PIPE) as proc:
             try:
                 # Sort both levels: otherwise the first archived name of a hard-linked inode can vary with
