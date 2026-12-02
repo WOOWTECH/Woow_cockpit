@@ -207,9 +207,20 @@ class InstallTests(OmnigentCase):
     def test_failed_safety_export_restarts_writers_without_candidate_import(self):
         result = self.run_candidate()
         self.owner.calls.clear()
-        self.owner.fail = [('volume export omnigent-pi-data', 1)]
+        # Safety snapshots use the owner-side PAX producer, through the relay
+        # and rootless namespace. Fail that exact volume at the transport edge;
+        # do not replace the adapter's safety, restart, or restore methods.
+        mount = self.owner.storage[1] + '/omnigent-pi-data/_data'
+        self.owner.fail = [('DIRHELPER packvol ' + mount, 1)]
         with self.assertRaises(BackupError) as caught:
             haimport._install_omnigent_candidate(self.ctx(), result['backup_id'])
+        exports = [i for i, call in enumerate(self.owner.calls)
+                   if call['argv'][-3:] == [podman.DIR_HELPER, 'packvol', mount]]
+        self.assertEqual(len(exports), 1, 'the safety-export fault must actually be reached')
+        self.assertTrue(any(call['argv'][:3] == [podman.SYSTEMCTL, '--user', 'stop']
+                            for call in self.owner.calls[:exports[0]]))
+        self.assertTrue(any(call['argv'][:3] == [podman.SYSTEMCTL, '--user', 'start']
+                            for call in self.owner.calls[exports[0] + 1:]))
         self.assertTrue(caught.exception.result['safety_failed'])
         self.assertFalse(caught.exception.result['changed'])
         self.assertEqual({name: contents(data) for name, data in self.owner.volumes.items()}, self.original_volumes)
