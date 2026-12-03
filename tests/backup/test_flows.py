@@ -1011,6 +1011,15 @@ class StrictSafetyTests(RestoreCase):
         self.assertEqual(self.world.data, before)
         self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
 
+    def test_vpn_inplace_requires_strict_even_for_direct_native_restore(self):
+        from woowbackup import vpn_safety_scope
+        before = dict(self.world.data)
+        with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}):
+            with self.assertRaises(BackupError):
+                flows.run_restore(self.ctx(), {'backup_id': self.backup_id, 'apps': ['woowbk-demo']})
+        self.assertEqual(before, self.world.data)
+        self.assertFalse(any(event[0] in ('backup', 'kept-stopped', 'restore') for event in self.world.events))
+
     def test_vpn_writer_scope_refused_before_any_stop_or_backup(self):
         from woowbackup import vpn_safety_scope
         before = dict(self.world.data)
@@ -1020,11 +1029,25 @@ class StrictSafetyTests(RestoreCase):
         self.assertEqual(before, self.world.data)
         self.assertFalse(any(event[0] in ('backup', 'kept-stopped', 'restore') for event in self.world.events))
 
+    def test_vpn_writer_drift_restarts_only_units_the_backup_stopped(self):
+        from woowbackup import vpn_safety_scope
+        before = dict(self.world.data)
+        with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}), \
+                mock.patch.object(vpn_safety_scope, 'check_writer_scope'), \
+                mock.patch.object(vpn_safety_scope, 'check_initial_writer_state'):
+            with self.assertRaises(BackupError):
+                self.strict()
+        self.assertEqual(before, self.world.data)
+        self.assertIn(('start_units', 'woowbk-demo', ('woowbk-demo-app.service',)), self.world.events)
+        self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+
     def test_vpn_scope_failure_does_not_begin_restore(self):
         from woowbackup import vpn_safety_scope
         before = dict(self.world.data)
         with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}), \
                 mock.patch.object(vpn_safety_scope, 'check_writer_scope'), \
+                mock.patch.object(vpn_safety_scope, 'check_initial_writer_state'), \
+                mock.patch.object(vpn_safety_scope, 'check_stopped_handover'), \
                 mock.patch.object(vpn_safety_scope, 'check_capture',
                                   side_effect=BackupError('job-failed', 'scope failure')) as check:
             with self.assertRaises(BackupError):
@@ -1038,6 +1061,8 @@ class StrictSafetyTests(RestoreCase):
         before = dict(self.world.data)
         with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}), \
                 mock.patch.object(vpn_safety_scope, 'check_writer_scope'), \
+                mock.patch.object(vpn_safety_scope, 'check_initial_writer_state'), \
+                mock.patch.object(vpn_safety_scope, 'check_stopped_handover'), \
                 mock.patch.object(vpn_safety_scope, 'check_capture'), \
                 mock.patch.object(vpn_safety_scope, 'verify_stopped_after_package',
                                   side_effect=BackupError('job-failed', 'changed')):

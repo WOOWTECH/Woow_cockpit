@@ -25,6 +25,29 @@ def check_writer_scope(app):
         raise BackupError("job-failed", "VPN pilot writer scope is incomplete.")
 
 
+def check_initial_writer_state(adapter):
+    """Limit this pilot to fully active units, preserving their pre-restore state.
+
+    Native restore starts every app unit after import. Refuse partially stopped
+    configurations instead of silently starting a service that was down.
+    """
+    states = adapter.unit_states(adapter.app.units)
+    if any((states.get(unit) or {}).get("Id") != unit
+           or (states.get(unit) or {}).get("LoadState") != "loaded"
+           or (states.get(unit) or {}).get("ActiveState") != "active"
+           or not (states.get(unit) or {}).get("SubState")
+           for unit in adapter.app.units):
+        raise BackupError("job-failed", "VPN pilot requires all original writers active before restore.")
+
+
+def check_stopped_handover(app, handover):
+    """All previously approved active units must be the units actually stopped."""
+    info = handover.get(app.id) or {}
+    stopped = info.get("units") or []
+    if len(stopped) != len(app.units) or set(stopped) != set(app.units):
+        raise BackupError("job-failed", "VPN writer state changed during stop; no restore started.")
+
+
 def check_capture(app, manifest, entries):
     """Fail closed for missing, duplicated or misbound pilot scope entries."""
     app_id = app.id

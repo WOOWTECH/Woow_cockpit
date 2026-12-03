@@ -241,3 +241,17 @@ class WriterScopeTests(unittest.TestCase):
             app.units = units[:-1]
             with self.assertRaises(BackupError):
                 scope.check_writer_scope(app)
+
+
+    def test_initial_state_rejects_units_that_were_inactive_or_unknown(self):
+        unit = "mig-vpn-ts-return.service"
+        app = types.SimpleNamespace(units=[unit])
+        state = {"Id": unit, "LoadState": "loaded", "ActiveState": "active", "SubState": "running"}
+        adapter = types.SimpleNamespace(app=app, unit_states=lambda _: {unit: dict(state)})
+        scope.check_initial_writer_state(adapter)
+        for field, value in (("ActiveState", "inactive"), ("Id", "other.service"),
+                             ("LoadState", "not-found"), ("SubState", "")):
+            original = state[field]; state[field] = value
+            with self.assertRaises(BackupError):
+                scope.check_initial_writer_state(adapter)
+            state[field] = original

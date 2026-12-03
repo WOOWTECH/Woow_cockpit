@@ -1640,6 +1640,7 @@ class _Run:
         key_file = store.key_path(job_id) if first else self.key_file
         ctx = flows.FlowContext(self.paths, job_id, self.deps, reporter,
                                 key_file=key_file if key_file is not None and os.path.lexists(key_file) else None)
+        ctx._engine_lock_fd = self.lock_fd
         if first:
             # The HA key of an import job is masked before the job writes its first log line (haimport.py).
             self.ha_key = _ha_key(reporter.record, ctx.key_file)
