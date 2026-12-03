@@ -159,9 +159,22 @@ class StoppedComparisonTests(unittest.TestCase):
         config_by_path = {row["path"]: row["entry"] for row in manifest["config_files"]}
         secret_by_name = {row["name"]: row["entry"] for row in manifest["secrets"]}
         class Adapter:
-            def __init__(self): self.app = app
+            def __init__(self):
+                self.app = app
+                self.runner = self
             def owner_ids(self): return None
-            def _volume_root_stat(self, name): return (17, 19, 0o751 if changed == "root" else 0o750)
+            def _volume_mountpoint(self, name): return name
+            def vpn_volume_root(self, name, stdout):
+                import tarfile
+                member = tarfile.TarInfo(".")
+                member.type = tarfile.DIRTYPE
+                member.uid, member.gid, member.mode = 17, 19, 0o751 if changed == "root" else 0o750
+                if changed == "root_mtime":
+                    member.pax_headers["mtime"] = "0.000000001"
+                if changed == "root_xattr":
+                    member.pax_headers["SCHILY.xattr.user.fixture"] = "changed"
+                with tarfile.open(fileobj=stdout, mode="w") as tar:
+                    tar.addfile(member)
             def _read_secret(self, name, directory):
                 path = directory / "secrets" / name
                 data = values[secret_by_name[name]]
@@ -180,7 +193,7 @@ class StoppedComparisonTests(unittest.TestCase):
 
     def test_post_package_comparison_detects_changes(self):
         with tempfile.TemporaryDirectory() as folder:
-            for changed in (None, "secret", "config", "volume", "root", "missing_root"):
+            for changed in (None, "secret", "config", "volume", "root", "root_mtime", "root_xattr", "missing_root"):
                 with self.subTest(changed=changed):
                     args = self.make_case(Path(folder), changed)
                     if changed is None:

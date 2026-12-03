@@ -61,8 +61,8 @@ def check_capture(app, manifest, entries):
 def verify_stopped_after_package(adapter, manifest, entries, scratch):
     """Re-read stopped VPN data after archive verification; do not log secrets.
 
-    Volume roots are still excluded by the native digest format: this check
-    does not establish the full VPN provider contract.
+    Root mode, ownership, mtime and user xattrs use the VPN-specific tar
+    producer; child metadata remains outside the existing files digest.
     """
     import hmac
     import os
@@ -78,9 +78,13 @@ def verify_stopped_after_package(adapter, manifest, entries, scratch):
         entries_by_path = {item.path: item for item in entries}
         from . import nested
         ids = adapter.owner_ids()
-        for row in manifest["volumes"]:
-            archived = nested.volume_root(entries_by_path[row["entry"]].source, ids)
-            if archived is None or adapter._volume_root_stat(row["name"]) != archived:
+        for index, row in enumerate(manifest["volumes"]):
+            archived, _ = nested.vpn_root_metadata(entries_by_path[row["entry"]].source, ids)
+            captured = root / ("volume-root-" + str(index) + ".tar")
+            with captured.open("xb") as output:
+                adapter.runner.vpn_volume_root(adapter._volume_mountpoint(row["name"]), stdout=output)
+            current, _ = nested.vpn_root_metadata(captured, ids)
+            if current != archived:
                 raise BackupError("job-failed", "VPN stopped volume root metadata changed after safety capture.")
         for row in manifest["secrets"]:
             fresh = adapter._read_secret(row["name"], root)

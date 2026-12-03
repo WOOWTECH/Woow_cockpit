@@ -460,12 +460,13 @@ def volume_dir(path):
     except BaseException:
         os.close(fd)
         raise
-def op_packvol(path):
+def op_packvol(path, root=False, root_only=False):
     dfd = volume_dir(path)
     try:
-        found = scan(dfd, True, volume=True)
-        if found['mounts'] or found['more_mounts']:
-            die('mount', found['mounts'][0])
+        if not root_only:
+            found = scan(dfd, True, volume=True)
+            if found['mounts'] or found['more_mounts']:
+                die('mount', found['mounts'][0])
         os.fchdir(dfd)
         # A volume's top directory belongs to volume create, not to this archive. Stream its children as NUL
         # names (including dotfiles); no shell, argv-size limit, option interpretation, or temporary tar/list.
@@ -473,13 +474,14 @@ def op_packvol(path):
         # The native volume format retains mtime and user xattrs; atime/ctime have never been restorable
         # (nested._volume_info drops them). Do not introduce those volatile, unrepresentable fields into the
         # producer: a read changes atime and extraction necessarily changes ctime. Keep the exact ns mtime.
-        with subprocess.Popen(pack_argv() + ['--pax-option=delete=atime,delete=ctime', '--sort=name',
-                                            '--null', '--verbatim-files-from', '--files-from=-'],
+        root_args = ['--no-recursion', '.', '--recursion'] if root else []
+        with subprocess.Popen(pack_argv() + ['--pax-option=delete=atime,delete=ctime', '--sort=name'] + root_args +
+                              ['--null', '--verbatim-files-from', '--files-from=-'],
                               stdin=subprocess.PIPE) as proc:
             try:
                 # Sort both levels: otherwise the first archived name of a hard-linked inode can vary with
                 # filesystem insertion order and disagree with an independent canonical inventory.
-                for name in sorted(os.listdir(dfd), key=os.fsencode):
+                for name in ([] if root_only else sorted(os.listdir(dfd), key=os.fsencode)):
                     proc.stdin.write(b'./' + os.fsencode(name) + b'\0')
                 proc.stdin.close()
             except BaseException:
@@ -738,6 +740,15 @@ def main():
             op_pack(args[0])
         elif op == 'packvol' and len(args) == 1:
             op_packvol(args[0])
+        elif op == 'packvol-vpn' and len(args) == 1:
+            op_packvol(args[0], root=True)
+        elif op == 'packvol-root' and len(args) == 1:
+            op_packvol(args[0], root=True, root_only=True)
+        elif op == 'applyvol-root' and len(args) == 1:
+            fd = volume_dir(args[0])
+            os.fchdir(fd)
+            os.execv(TAR, [TAR, '--extract', '--file=-', '--numeric-owner', '--preserve-permissions',
+                           '--xattrs', '--xattrs-include=user.*', '--no-acls', '--no-selinux'])
         elif op in ('measure', 'mounts') and len(args) == 1:
             op_measure(args[0], op == 'measure')
         elif op == 'unpack' and len(args) == 2:
@@ -1426,14 +1437,14 @@ class OwnerRunner:
         if result.returncode:
             raise self._dir_failure(result, rel_path, '讀取')
 
-    def volume_pack(self, mountpoint, *, stdout, timeout=3 * 3600, max_output=None, abort=None):
+    def volume_pack(self, mountpoint, *, stdout, timeout=3 * 3600, max_output=None, abort=None, vpn_root=False):
         """PAX volume tar, without a root entry, read only inside the owner's user namespace. The caller must
         obtain mountpoint from podman inspect and validate this untrusted stream with nested.check_volume."""
         if (not isinstance(mountpoint, str) or not mountpoint.startswith('/') or mountpoint.startswith('//')
                 or mountpoint == '/' or os.path.normpath(mountpoint) != mountpoint
                 or len(mountpoint) > 4096 or any(ch in mountpoint for ch in '\0\n')):
             raise BackupError('job-failed', '資料卷的掛載位置格式不正確。')
-        result = self.run([PYTHON, '-I', '-c', FILE_HELPER, 'relay', *self._dir_argv('packvol', mountpoint)],
+        result = self.run([PYTHON, '-I', '-c', FILE_HELPER, 'relay', *self._dir_argv('packvol-vpn' if vpn_root else 'packvol', mountpoint)],
                           stdout=stdout, timeout=timeout, check=False, max_output=max_output, abort=abort)
         if result.returncode:
             code = DIR_HELPER_ERRORS.get(result.returncode)
@@ -1445,6 +1456,17 @@ class OwnerRunner:
                 raise BackupError('incompatible', '資料卷中有其他掛載點，無法完整匯出，已停止。')
             raise CommandError(f'無法以擁有者身分匯出資料卷（結束碼 {result.returncode}）。',
                                returncode=result.returncode, stderr=result.stderr, command='owner-dir packvol')
+
+    def vpn_volume_root(self, mountpoint, *, stdout):
+        result = self.run(self._dir_argv('packvol-root', mountpoint), stdout=stdout, timeout=300,
+                          check=False, max_output=1024 * 1024)
+        if result.returncode:
+            raise BackupError('job-failed', '無法讀取 VPN 資料卷根目錄 metadata。')
+
+    def vpn_apply_volume_root(self, mountpoint, data):
+        result = self.run(self._dir_argv('applyvol-root', mountpoint), input=data, timeout=300, check=False)
+        if result.returncode:
+            raise BackupError('job-failed', '無法還原 VPN 資料卷根目錄 metadata。')
 
     @staticmethod
     def _digest_args(root, nosetid, exclude):

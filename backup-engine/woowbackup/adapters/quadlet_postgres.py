@@ -2472,8 +2472,10 @@ class QuadletPostgresAdapter(Adapter):
         dest = staging / 'volumes' / f'{name}.tar'
         self.log(f'匯出資料卷 {name}')
         with _create(dest) as handle:
+            from ..vpn_safety_scope import SCOPES
+            options = {'vpn_root': True} if self.app.id in SCOPES else {}
             self.runner.volume_pack(self._volume_mountpoint(name), stdout=handle, timeout=EXPORT_TIMEOUT,
-                                    max_output=self._output_budget(staging))
+                                    max_output=self._output_budget(staging), **options)
             handle.flush()
             os.fsync(handle.fileno())
         if dest.stat().st_size < 1024:
@@ -2988,7 +2990,11 @@ class QuadletPostgresAdapter(Adapter):
             if item is None:
                 continue  # reported as a missing item already
             try:
-                report = self._check_volume_entry(volume['name'], self.entry_path(root, item['entry']), log=False)
+                path = self.entry_path(root, item['entry'])
+                report = self._check_volume_entry(volume['name'], path, log=False)
+                from ..vpn_safety_scope import SCOPES
+                if self.app.id in SCOPES:
+                    nested.vpn_root_metadata(path, self.owner_ids())
             except BackupError as error:
                 add('volume-archive', 'fail', error.message)
                 continue
@@ -3235,8 +3241,12 @@ class QuadletPostgresAdapter(Adapter):
         # Nested tars from the archive are checked completely before anything changes (review finding SEC-1); the
         # job's preflight usually did so already, before the safety backup (HD-01), and the results are reused.
         loads = self._check_image_entries(app_manifest, root, needed)
+        from ..vpn_safety_scope import SCOPES
         for volume in app.volumes:
-            self._check_volume_entry(volume['name'], files['volumes'][volume['name']])
+            volume_file = files['volumes'][volume['name']]
+            self._check_volume_entry(volume['name'], volume_file)
+            if app.id in SCOPES:
+                nested.vpn_root_metadata(volume_file, self.owner_ids())
         if rollback and app.data_dirs:
             dir_plan = self._rollback_dir_plan(set(replaced_dirs))
         else:
@@ -4095,6 +4105,8 @@ class QuadletPostgresAdapter(Adapter):
 
     def _recreate_volume(self, name, path):
         ids = self.owner_ids()
+        from ..vpn_safety_scope import SCOPES
+        vpn_root = nested.vpn_root_metadata(path, ids) if self.app.id in SCOPES else None
         # The top directory as it is now (None when the volume does not exist): kept when the archive has no entry
         # for it (`podman volume export` writes none), see _apply_volume_root.
         current = self._volume_root_stat(name)
@@ -4103,7 +4115,19 @@ class QuadletPostgresAdapter(Adapter):
         # podman only ever reads a canonical tar of the validated members (review finding SEC-1).
         with nested.pipe_from(lambda out: nested.stream_volume(path, out, ids)) as feed:
             self.runner.podman('volume', 'import', name, '-', input=feed, timeout=EXPORT_TIMEOUT)
-        self._apply_volume_root(name, nested.volume_root(path, ids) or current)
+        if vpn_root is not None:
+            import tempfile
+            metadata, root_tar = vpn_root
+            mountpoint = self._volume_mountpoint(name)
+            self.runner.vpn_apply_volume_root(mountpoint, root_tar)
+            with tempfile.NamedTemporaryFile(prefix='woowbk-vpn-root-', suffix='.tar') as check:
+                self.runner.vpn_volume_root(mountpoint, stdout=check)
+                check.flush()
+                actual, _ = nested.vpn_root_metadata(check.name, ids)
+            if actual != metadata:
+                raise BackupError('job-failed', 'VPN 資料卷根目錄 metadata 還原驗證失敗。', app=self.app.id)
+        else:
+            self._apply_volume_root(name, nested.volume_root(path, ids) or current)
         self.log(f'已重建資料卷 {name}')
 
     def _volume_mountpoint(self, name):
