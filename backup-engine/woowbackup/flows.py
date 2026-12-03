@@ -1289,6 +1289,10 @@ def run_restore(ctx, params):
         inplace = [plan for plan in plans if plan.mode == 'inplace']
         if strict_safety and (len(plans) != 1 or len(inplace) != 1):
             raise BackupError('invalid-request', 'Strict safety requires an in-place restore.')
+        if strict_safety and inplace:
+            from . import vpn_safety_scope
+            if inplace[0].app.id in vpn_safety_scope.SCOPES:
+                vpn_safety_scope.check_writer_scope(inplace[0].app)
         if inplace and encrypt_safety and device_key is None:
             raise BackupError('no-device-key', '原位還原需要這台設備的加密金鑰來建立還原前備份，請先完成金鑰設定。')
         ctx.checkpoint()

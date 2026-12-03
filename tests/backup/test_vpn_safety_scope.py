@@ -147,9 +147,11 @@ class StoppedComparisonTests(unittest.TestCase):
                 member.uid, member.gid, member.mode = 17, 19, 0o750
                 if changed != "missing_root":
                     tar.addfile(member)
-            next(item for item in entries if item.path == row["entry"]).source = path
+            item = next(item for item in entries if item.path == row["entry"])
+            item.source = path
+            item.size = path.stat().st_size
         for item in entries:
-            raw = ("synthetic:" + item.path).encode()
+            raw = item.source.read_bytes() if hasattr(item, "source") else ("synthetic:" + item.path).encode()
             item.sha256 = hashlib.sha256(raw).hexdigest()
             values[item.path] = raw
         from woowbackup.catalog import digest_target
@@ -161,7 +163,17 @@ class StoppedComparisonTests(unittest.TestCase):
         class Adapter:
             def __init__(self):
                 self.app = app
+                self.app.units = ["fixture.service"]
                 self.runner = self
+            def unit_states(self, units):
+                if changed == "missing_unit": return {}
+                return {unit: {"Id": "wrong.service" if changed == "wrong_unit" else unit,
+                               "LoadState": "not-found" if changed == "unloaded" else "loaded",
+                               "ActiveState": "active" if changed == "writer" else "inactive",
+                               "SubState": "dead"} for unit in units}
+            def _require_unused_volumes(self, *, exclude):
+                if changed == "foreign":
+                    raise BackupError("job-failed", "foreign writer")
             def owner_ids(self): return None
             def _volume_mountpoint(self, name): return name
             def vpn_volume_root(self, name, stdout):
@@ -175,6 +187,16 @@ class StoppedComparisonTests(unittest.TestCase):
                     member.pax_headers["SCHILY.xattr.user.fixture"] = "changed"
                 with tarfile.open(fileobj=stdout, mode="w") as tar:
                     tar.addfile(member)
+            def volume_pack(self, name, *, stdout, vpn_root, max_output):
+                source = next(item.source for item in entries if item.path.endswith('/' + name + '.tar'))
+                content = source.read_bytes()
+                if changed == "archive":
+                    content = content[:-1] + bytes([content[-1] ^ 1])
+                if changed == "grown":
+                    content += b"x"
+                if changed == "producer":
+                    raise BackupError("job-failed", "synthetic export failed")
+                stdout.write(content)
             def _read_secret(self, name, directory):
                 path = directory / "secrets" / name
                 data = values[secret_by_name[name]]
@@ -193,7 +215,7 @@ class StoppedComparisonTests(unittest.TestCase):
 
     def test_post_package_comparison_detects_changes(self):
         with tempfile.TemporaryDirectory() as folder:
-            for changed in (None, "secret", "config", "volume", "root", "root_mtime", "root_xattr", "missing_root"):
+            for changed in (None, "secret", "config", "volume", "root", "root_mtime", "root_xattr", "missing_root", "archive", "grown", "producer", "writer", "foreign", "missing_unit", "wrong_unit", "unloaded"):
                 with self.subTest(changed=changed):
                     args = self.make_case(Path(folder), changed)
                     if changed is None:
@@ -202,3 +224,20 @@ class StoppedComparisonTests(unittest.TestCase):
                         with self.assertRaises(BackupError):
                             scope.verify_stopped_after_package(*args)
                     self.assertFalse(args[-1].exists())
+
+
+class WriterScopeTests(unittest.TestCase):
+    def test_exact_pilot_units_and_missing_or_foreign_writer(self):
+        for app_id in scope.SCOPES:
+            suffixes = ("", "-headplane", "-entrance", "-mcp") if "-hs" in app_id else ("", "-payload")
+            units = [app_id + suffix + ".service" for suffix in suffixes]
+            app = types.SimpleNamespace(id=app_id, units=units, writer_units=list(units))
+            scope.check_writer_scope(app)
+            for bad in (units[:-1], units + [app_id + "-foreign.service"], units[:-1] + units[:1]):
+                app.writer_units = bad
+                with self.assertRaises(BackupError):
+                    scope.check_writer_scope(app)
+            app.writer_units = units
+            app.units = units[:-1]
+            with self.assertRaises(BackupError):
+                scope.check_writer_scope(app)

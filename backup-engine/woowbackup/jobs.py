@@ -826,10 +826,18 @@ def start_job(paths, job_type, params, request_id, *, key_text=None, key_kind='a
             if hit.get('type') != job_type:
                 raise BackupError('invalid-request', '此請求識別碼已用於其他類型的作業。')
             try:
-                store.get(hit['job_id'])
-                return {'job_id': hit['job_id'], 'deduplicated': True}
+                existing = store.get(hit['job_id'])
             except BackupError:
-                pass
+                existing = None
+            if existing is not None:
+                # A strict VPN request must never be deduplicated to another
+                # restore target, app, key choice or safety policy.
+                previous = existing.get('params') or {}
+                if (job_type == 'restore' and
+                        (previous.get('require_encrypted_safety') is True or
+                         params.get('require_encrypted_safety') is True) and previous != params):
+                    raise BackupError('invalid-request', '嚴格還原的請求識別碼已綁定不同的還原條件。')
+                return {'job_id': hit['job_id'], 'deduplicated': True}
         _recover_locked(paths, store, unit_active or systemd_unit_active, now, restart_writers, cleanup_fresh,
                         settle_dirs, package_safety, sweep_temp)
         active = [r for r in store.list(limit=None) if r.get('state') in ACTIVE]

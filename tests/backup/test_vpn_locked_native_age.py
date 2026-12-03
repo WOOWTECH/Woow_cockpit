@@ -46,6 +46,7 @@ class LockedNativeAgeTests(FlowCase):
             checks.append("compare-after-archive")
             if fail: raise BackupError("job-failed", "fixture changed")
         with mock.patch.dict(vpn_safety_scope.SCOPES, {"woowbk-demo": ((), (), ())}), \
+             mock.patch.object(vpn_safety_scope, "check_writer_scope"), \
              mock.patch.object(vpn_safety_scope, "check_capture"), \
              mock.patch.object(vpn_safety_scope, "verify_stopped_after_package", side_effect=compare):
             finished = jobs.run_job(self.paths, record["id"], deps=self.deps, handlers={"restore": flows.run_restore})

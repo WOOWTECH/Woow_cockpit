@@ -13,6 +13,18 @@ SCOPES = {
     "mig-vpn-ts-return": (("state", "payload"), ("auth-key",), ("runtime.env",)),
 }
 
+def check_writer_scope(app):
+    """The fixed pilot's units, not a caller-provided allowlist, define its fence."""
+    if app.id not in SCOPES:
+        raise BackupError("invalid-request", "Unapproved VPN safety scope.")
+    suffixes = ("", "-headplane", "-entrance", "-mcp") if "-hs" in app.id else ("", "-payload")
+    expected = {app.id + suffix + ".service" for suffix in suffixes}
+    units = list(app.units)
+    writers = list(app.writer_units)
+    if len(units) != len(expected) or len(writers) != len(expected) or set(units) != expected or set(writers) != expected:
+        raise BackupError("job-failed", "VPN pilot writer scope is incomplete.")
+
+
 def check_capture(app, manifest, entries):
     """Fail closed for missing, duplicated or misbound pilot scope entries."""
     app_id = app.id
@@ -58,11 +70,23 @@ def check_capture(app, manifest, entries):
     return True
 
 
+def _check_stopped_writers(adapter):
+    states = adapter.unit_states(adapter.app.units)
+    if any((states.get(unit) or {}).get("Id") != unit
+           or (states.get(unit) or {}).get("LoadState") != "loaded"
+           or (states.get(unit) or {}).get("ActiveState") not in ("inactive", "failed")
+           or not (states.get(unit) or {}).get("SubState")
+           for unit in adapter.app.units):
+        raise BackupError("job-failed", "VPN pilot writer state is missing, unknown or not stopped.")
+    # Also check mounts owned by containers outside the approved unit list.
+    adapter._require_unused_volumes(exclude=())
+
+
 def verify_stopped_after_package(adapter, manifest, entries, scratch):
     """Re-read stopped VPN data after archive verification; do not log secrets.
 
-    Root mode, ownership, mtime and user xattrs use the VPN-specific tar
-    producer; child metadata remains outside the existing files digest.
+    A bounded streaming re-export compares all bytes of the native PAX tar,
+    including root and child metadata, without a second on-disk volume copy.
     """
     import hmac
     import os
@@ -70,6 +94,7 @@ def verify_stopped_after_package(adapter, manifest, entries, scratch):
     from pathlib import Path
     from . import util
 
+    _check_stopped_writers(adapter)
     root = Path(scratch)
     os.mkdir(root, 0o700)
     try:
@@ -86,6 +111,10 @@ def verify_stopped_after_package(adapter, manifest, entries, scratch):
             current, _ = nested.vpn_root_metadata(captured, ids)
             if current != archived:
                 raise BackupError("job-failed", "VPN stopped volume root metadata changed after safety capture.")
+            entry = entries_by_path[row["entry"]]
+            actual_size, actual_hash = _hash_current_volume(adapter, row["name"], entry.size)
+            if actual_size != entry.size or not hmac.compare_digest(actual_hash, entry.sha256):
+                raise BackupError("job-failed", "VPN stopped volume PAX archive changed after safety capture.")
         for row in manifest["secrets"]:
             fresh = adapter._read_secret(row["name"], root)
             expected = entries_by_path[row["entry"]].sha256
@@ -110,5 +139,26 @@ def verify_stopped_after_package(adapter, manifest, entries, scratch):
             actual = adapter._capture_files_digest(spec, root / "verify" / (spec["id"] + ".txt"), root)
             if not hmac.compare_digest(actual["digest"], row["digest"]):
                 raise BackupError("job-failed", "VPN stopped volume changed after safety capture.")
+        _check_stopped_writers(adapter)
     finally:
         shutil.rmtree(root)
+
+
+def _hash_current_volume(adapter, name, size):
+    """Stream the VPN PAX export into an in-process hash sink without disk or a second pipe."""
+    import hashlib
+
+    class HashSink:
+        def __init__(self):
+            self.size = 0
+            self.digest = hashlib.sha256()
+
+        def write(self, data):
+            self.digest.update(data)
+            self.size += len(data)
+            return len(data)
+
+    sink = HashSink()
+    adapter.runner.volume_pack(adapter._volume_mountpoint(name), stdout=sink,
+                               vpn_root=True, max_output=int(size) + 1)
+    return sink.size, sink.digest.hexdigest()

@@ -62,6 +62,42 @@ class VpnRootMetadataTests(unittest.TestCase):
                                     capture_output=True)
             self.assertEqual(result.returncode, 0)
 
+
+
+    def test_vpn_tar_stream_detects_child_mtime_and_user_xattr(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "tree"; root.mkdir()
+            child = root / "child"; child.write_bytes(b"same")
+            os.utime(child, ns=(STAMP, STAMP))
+            before = self.helper("packvol-vpn", root).stdout
+            self.assertEqual(before, self.helper("packvol-vpn", root).stdout)
+            os.utime(child, ns=(STAMP + 1, STAMP + 1))
+            self.assertNotEqual(before, self.helper("packvol-vpn", root).stdout)
+            os.utime(child, ns=(STAMP, STAMP))
+            os.setxattr(child, "user.vpn-child", b"changed")
+            self.assertNotEqual(before, self.helper("packvol-vpn", root).stdout)
+
+
+
+    def test_streaming_hash_uses_real_owner_relay_and_detects_child_metadata(self):
+        import hashlib
+        import types
+        from woowbackup.vpn_safety_scope import _hash_current_volume
+        from .test_podman import UnshareLocalRunner, owner_lookup
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            root = home / "source"; root.mkdir()
+            child = root / "child"; child.write_bytes(b"content")
+            os.utime(child, ns=(STAMP, STAMP))
+            runner = podman.OwnerRunner("appowner", runner=UnshareLocalRunner(), user_lookup=owner_lookup(str(home)))
+            adapter = types.SimpleNamespace(runner=runner, _volume_mountpoint=lambda _name: str(root))
+            before = self.helper("packvol-vpn", root).stdout
+            size, digest = _hash_current_volume(adapter, "scope-volume", len(before))
+            self.assertEqual((size, digest), (len(before), hashlib.sha256(before).hexdigest()))
+            os.utime(child, ns=(STAMP + 1, STAMP + 1))
+            _, after = _hash_current_volume(adapter, "scope-volume", len(before))
+            self.assertNotEqual(after, digest)
+
     def test_root_only_reemission_discards_children(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "src"; root.mkdir()
