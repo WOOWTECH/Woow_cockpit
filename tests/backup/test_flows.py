@@ -993,8 +993,9 @@ class StrictSafetyTests(RestoreCase):
                 self.world.events.clear()
                 before = dict(self.world.data)
                 with mock.patch.object(flows, '_package_in_downtime', side_effect=error):
-                    with self.assertRaises(BackupError):
+                    with self.assertRaises(BackupError) as caught:
                         self.strict()
+                self.assertNotIn('可選擇不建立還原前備份', caught.exception.message)
                 self.assertEqual(self.world.data, before)
                 self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
 
@@ -1021,6 +1022,23 @@ class StrictSafetyTests(RestoreCase):
         check.assert_called_once()
         self.assertEqual(before, self.world.data)
         self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+
+    def test_vpn_post_package_failure_retains_receipt_and_does_not_restore(self):
+        from woowbackup import vpn_safety_scope
+        before = dict(self.world.data)
+        with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}), \
+                mock.patch.object(vpn_safety_scope, 'check_capture'), \
+                mock.patch.object(vpn_safety_scope, 'verify_stopped_after_package',
+                                  side_effect=BackupError('job-failed', 'changed')):
+            with self.assertRaises(BackupError):
+                self.strict()
+        self.assertEqual(self.world.data, before)
+        self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+        receipt = self.reporter.partial['vpn_safety_failure']
+        self.assertEqual(receipt['stage'], 'compare')
+        self.assertEqual(receipt['source_backup_id'], self.backup_id)
+        self.assertIn(receipt['safety_backup_id'], self.storage.index)
+        self.assertNotIn('changed', repr(receipt))
 
     def test_conflicting_override_refused(self):
         before = dict(self.world.data)

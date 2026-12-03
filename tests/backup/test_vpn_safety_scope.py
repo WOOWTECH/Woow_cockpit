@@ -132,3 +132,60 @@ class LockedAgeJobTests(unittest.TestCase):
 
     def test_locked_job_corruption_does_not_mutate_target(self):
         self.run_fixture(True)
+
+class StoppedComparisonTests(unittest.TestCase):
+    def make_case(self, root, changed=None):
+        app, manifest, entries = fixture("mig-vpn-hs-return")
+        values = {}
+        import io
+        import tarfile
+        for row in manifest["volumes"]:
+            path = root / (row["name"] + ".tar")
+            with tarfile.open(path, "w") as tar:
+                member = tarfile.TarInfo(".")
+                member.type = tarfile.DIRTYPE
+                member.uid, member.gid, member.mode = 17, 19, 0o750
+                if changed != "missing_root":
+                    tar.addfile(member)
+            next(item for item in entries if item.path == row["entry"]).source = path
+        for item in entries:
+            raw = ("synthetic:" + item.path).encode()
+            item.sha256 = hashlib.sha256(raw).hexdigest()
+            values[item.path] = raw
+        from woowbackup.catalog import digest_target
+        specs = [{"id": row["id"], "type": "files-digest",
+                  "volume": row["target"].removeprefix("volume:"), "data_dir": None, "exclude": []}
+                 for row in manifest["verify_digests"]]
+        config_by_path = {row["path"]: row["entry"] for row in manifest["config_files"]}
+        secret_by_name = {row["name"]: row["entry"] for row in manifest["secrets"]}
+        class Adapter:
+            def __init__(self): self.app = app
+            def owner_ids(self): return None
+            def _volume_root_stat(self, name): return (17, 19, 0o751 if changed == "root" else 0o750)
+            def _read_secret(self, name, directory):
+                path = directory / "secrets" / name
+                data = values[secret_by_name[name]]
+                path.write_bytes(data + (b"changed" if changed == "secret" else b""))
+                return {"file": path}
+            def _read_config(self, i, config, directory):
+                path = directory / "config" / str(i)
+                data = values[config_by_path[config["path"]]]
+                path.write_bytes(data + (b"changed" if changed == "config" else b""))
+                return {"file": path}
+            def digest_specs(self, kind): return specs
+            def _capture_files_digest(self, spec, dest, directory):
+                digest = "b" * 64 if changed == "volume" else "a" * 64
+                return {"digest": digest}
+        return Adapter(), manifest, entries, root / "compare"
+
+    def test_post_package_comparison_detects_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for changed in (None, "secret", "config", "volume", "root", "missing_root"):
+                with self.subTest(changed=changed):
+                    args = self.make_case(Path(folder), changed)
+                    if changed is None:
+                        scope.verify_stopped_after_package(*args)
+                    else:
+                        with self.assertRaises(BackupError):
+                            scope.verify_stopped_after_package(*args)
+                    self.assertFalse(args[-1].exists())

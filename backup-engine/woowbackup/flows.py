@@ -1624,6 +1624,22 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                 f'{human(running_reserve(ctx))}），在停機期間封裝約需 {human(required, up=True)}。')
         return min(after, required), None  # the smaller amount is what must be freed (review 2026-11-14)
     folder = None
+    vpn_stage = 'capture'
+    vpn_strict = strict_safety and len(inplace) == 1
+    if vpn_strict:
+        from . import vpn_safety_scope
+        vpn_strict = inplace[0].app.id in vpn_safety_scope.SCOPES
+    def vpn_failure_receipt():
+        if vpn_strict:
+            # Job records survive staging cleanup; never include file content,
+            # secret-derived fingerprints or exception text in this receipt.
+            try:
+                ctx.reporter.set_partial(vpn_safety_failure={
+                    'job_id': ctx.job_id, 'source_backup_id': backup_id,
+                    'stage': vpn_stage, 'safety_backup_id': result.get('safety_backup_id')})
+            except Exception:  # cleanup of private staging must still run
+                ctx.log('警告：無法保存 VPN 還原前備份失敗收據。')
+
     try:
         folder = Path(ctx.storage.pending_dir(ctx.job_id))
         data = folder / PENDING_DATA
@@ -1645,11 +1661,17 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
         # Flushed and recorded before anything changes. A failure here counts as no copy at all: the fallbacks below
         # apply, as they did to a safety backup that could not be written or verified (review).
         pending = _save_pending(ctx, folder, data, staged, backup_id=backup_id, note=note, key=key)
+        if vpn_strict:
+            pending['vpn_compare_after_package'] = True
     except BackupError as error:
+        vpn_failure_receipt()
         if folder is not None:
             _remove_tree(folder)  # a partial copy of data that has not changed
         if not allowed:
             result['safety_failed'] = True
+            if strict_safety:
+                raise BackupError('job-failed', f'無法建立或驗證加密還原前備份，未做任何變更：{error.message}',
+                                  original=error.code) from None
             raise BackupError('job-failed', f'無法建立還原前備份，未做任何變更：{error.message}'
                                             '若應用因先前的還原中斷或失敗而無法執行，請改為還原最近的「還原前備份」；'
                                             '沒有可用的還原前備份時，可選擇不建立還原前備份直接還原（失敗時無法自動回復）。',
@@ -1660,6 +1682,7 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
         result['safety_skipped'] = True
         return None
     except BaseException:
+        vpn_failure_receipt()
         if folder is not None:
             _remove_tree(folder)
         raise
@@ -1685,7 +1708,13 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
             mode['downtime'] = True
         if mode.get('downtime'):
             try:
+                vpn_stage = 'package'
                 _package_in_downtime(ctx, pending, result, staging, extracted)
+                if vpn_strict:
+                    vpn_stage = 'compare'
+                    vpn_safety_scope.verify_stopped_after_package(
+                        inplace[0].adapter, pending['record']['manifest_apps'][0], pending['entries'],
+                        Path(staging) / 'vpn-safety-compare')
             except (BackupError, OSError) as error:
                 short = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                          or isinstance(error, BackupError) and error.code == 'insufficient-space')
@@ -1696,15 +1725,20 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                 text = error.message.rstrip('。') if isinstance(error, BackupError) else '磁碟空間不足'
                 ctx.log(f'無法在停機期間封裝還原前備份（{text}），改在應用恢復後封裝。')
     except BackupError as error:
+        vpn_failure_receipt()
         _remove_tree(folder)
         if error is floor_error:
             raise
         result['safety_failed'] = True
+        if strict_safety:
+            raise BackupError('job-failed', f'無法建立或驗證加密還原前備份，未做任何變更：{error.message}',
+                              original=error.code) from None
         raise BackupError('job-failed', f'無法建立還原前備份，未做任何變更：{error.message}'
                                         '若應用因先前的還原中斷或失敗而無法執行，請改為還原最近的「還原前備份」；'
                                         '沒有可用的還原前備份時，可選擇不建立還原前備份直接還原（失敗時無法自動回復）。',
                           original=error.code) from None
     except BaseException:
+        vpn_failure_receipt()
         _remove_tree(folder)
         raise
     ctx.complete('safety')
@@ -1804,13 +1838,15 @@ def _package_in_downtime(ctx, pending, result, staging, extracted):
     # Deleting the copy frees its size: the extraction fits when the free space then, with the failed restore's
     # extracted archive deleted first, holds the copy and the device reserve (review 2026-11-14, as 2026.11.14.1's
     # check, which ran with the copy gone).
-    if int(ctx.storage.free_bytes()) + plain + int(extracted) >= plain + int(ctx.paths.reserve_bytes):
+    if not pending.get('vpn_compare_after_package') and int(ctx.storage.free_bytes()) + plain + int(extracted) >= plain + int(ctx.paths.reserve_bytes):
         pending['removed'] = True  # also when the deletion fails half-way: the rollback extracts the safety backup
         try:
             ctx.storage.remove_pending(ctx.job_id)  # a termination signal here stops the job: nothing changed yet
         except Exception:  # noqa: BLE001 - what is left of the unflagged copy is the recovery sweep's
             ctx.log(f'警告：無法完整刪除已封裝的還原前資料 {pending["dir"]}，剩下的部分會由系統稍後清除；'
                     '還原失敗時，自動回復會解開還原前備份。')
+    elif pending.get('vpn_compare_after_package'):
+        ctx.log('保留還原前資料，供封裝後核對停寫狀態。')
     else:
         ctx.log('空間不足以在還原失敗時解開還原前備份，保留還原前資料供自動回復使用。')
     return info['backup_id']
