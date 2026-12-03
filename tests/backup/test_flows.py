@@ -1010,6 +1010,18 @@ class StrictSafetyTests(RestoreCase):
         self.assertEqual(self.world.data, before)
         self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
 
+    def test_vpn_scope_failure_does_not_begin_restore(self):
+        from woowbackup import vpn_safety_scope
+        before = dict(self.world.data)
+        with mock.patch.dict(vpn_safety_scope.SCOPES, {'woowbk-demo': ((), (), ())}), \
+                mock.patch.object(vpn_safety_scope, 'check_capture',
+                                  side_effect=BackupError('job-failed', 'scope failure')) as check:
+            with self.assertRaises(BackupError):
+                self.strict()
+        check.assert_called_once()
+        self.assertEqual(before, self.world.data)
+        self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+
     def test_conflicting_override_refused(self):
         before = dict(self.world.data)
         with self.assertRaises(BackupError):

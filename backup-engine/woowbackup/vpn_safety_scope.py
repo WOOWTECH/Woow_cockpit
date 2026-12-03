@@ -1,0 +1,58 @@
+"""Validate the reviewed VPN pilot scope before publishing a safety backup.
+
+This checks the captured manifest, not a live-state fence; callers must still
+independently compare stopped state before authorizing a restore.
+"""
+import re
+from .errors import BackupError
+
+SCOPES = {
+    "mig-vpn-hs": (("data", "headplane", "mcp"), ("cookie", "headplane-key", "htpasswd", "mcp-jwt"), ("headscale.yaml", "headplane.yaml", "nginx.conf")),
+    "mig-vpn-hs-return": (("data", "headplane", "mcp"), ("cookie", "headplane-key", "htpasswd", "mcp-jwt"), ("headscale.yaml", "headplane.yaml", "nginx.conf")),
+    "mig-vpn-ts": (("state", "payload"), ("auth-key",), ("runtime.env",)),
+    "mig-vpn-ts-return": (("state", "payload"), ("auth-key",), ("runtime.env",)),
+}
+
+def check_capture(app, manifest, entries):
+    """Fail closed for missing, duplicated or misbound pilot scope entries."""
+    app_id = app.id
+    if app_id not in SCOPES or manifest.get("id") != app_id:
+        raise BackupError("invalid-request", "Unapproved VPN safety scope.")
+    volumes, secrets, configs = SCOPES[app_id]
+    expected = {
+        "volumes": {app_id + "-" + x: f"apps/{app_id}/volumes/{app_id}-{x}.tar" for x in volumes},
+        "secrets": {app_id + "-" + x: f"apps/{app_id}/secrets/{app_id}-{x}" for x in secrets},
+        "config_files": {f".config/{app_id}/{x}" for x in configs},
+    }
+    catalog_configs = [item.get("path") for item in app.config_files]
+    if len(catalog_configs) != len(set(catalog_configs)) or set(catalog_configs) != expected["config_files"]:
+        raise BackupError("job-failed", "VPN catalog configuration scope is incomplete.")
+    config_entries = {path: f"apps/{app_id}/config/{i}" for i, path in enumerate(catalog_configs)}
+    by_path = {e.path: e for e in entries}
+    if len(by_path) != len(entries):
+        raise BackupError("job-failed", "VPN safety contains duplicate entries.")
+    for section, field in (("volumes", "name"), ("secrets", "name"), ("config_files", "path")):
+        rows = manifest.get(section)
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise BackupError("job-failed", "VPN safety scope is incomplete.")
+        names = [row.get(field) for row in rows]
+        if len(set(names)) != len(names) or set(names) != set(expected[section]):
+            raise BackupError("job-failed", "VPN safety scope is incomplete.")
+        for row in rows:
+            entry = row.get("entry")
+            if section == "config_files":
+                if entry != config_entries[row[field]]:
+                    raise BackupError("job-failed", "VPN safety configuration entry is invalid.")
+            elif entry != expected[section][row[field]]:
+                raise BackupError("job-failed", "VPN safety scope entry is invalid.")
+            if entry not in by_path:
+                raise BackupError("job-failed", "VPN safety entry is missing.")
+    checks = manifest.get("verify_digests") or []
+    targets = [row.get("target") for row in checks if isinstance(row, dict) and
+               row.get("type") == "files-digest" and row.get("exclude") == [] and
+               isinstance(row.get("digest"), str) and re.fullmatch(r"[0-9a-f]{64}", row["digest"]) and
+               isinstance(row.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", row["id"]) and
+               row.get("entry") == f"apps/{app_id}/verify/{row['id']}.txt" and row.get("entry") in by_path]
+    if len(targets) != len(volumes) or set(targets) != {"volume:" + name for name in expected["volumes"]}:
+        raise BackupError("job-failed", "VPN safety requires a stable complete digest for every volume.")
+    return True

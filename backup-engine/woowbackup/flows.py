@@ -1633,6 +1633,15 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                                backup_type='safety', key=key, phases=False, start_databases=True, keep_stopped=True,
                                defer_package=True, space=space)
         handover.update(staged.get('handover') or {})
+        # The reviewed VPN pilot must never silently discard a changed or
+        # missing volume digest, credential or configuration from its safety.
+        if strict_safety:
+            from . import vpn_safety_scope
+            if len(inplace) == 1 and inplace[0].app.id in vpn_safety_scope.SCOPES:
+                manifests = staged.get('manifest_apps') or []
+                if len(manifests) != 1:
+                    raise BackupError('job-failed', 'VPN safety manifest is incomplete.')
+                vpn_safety_scope.check_capture(inplace[0].app, manifests[0], staged['entries'])
         # Flushed and recorded before anything changes. A failure here counts as no copy at all: the fallbacks below
         # apply, as they did to a safety backup that could not be written or verified (review).
         pending = _save_pending(ctx, folder, data, staged, backup_id=backup_id, note=note, key=key)
