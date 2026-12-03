@@ -1249,7 +1249,10 @@ def run_restore(ctx, params):
         raise BackupError('invalid-request', '這份上傳的備份沒有加密，內容無法驗證來源與完整性；'
                                              '需要另外確認信任這個檔案才能還原。', field='accept_unauthenticated')
     # Safety backups follow the device setting 預設加密備份 (read once for the whole job).
-    encrypt_safety = ctx.encrypt_by_default()
+    strict_safety = params.get('require_encrypted_safety') is True
+    if strict_safety and (params.get('allow_no_safety') or len(apps) != 1):
+        raise BackupError('invalid-request', 'Strict safety requires one app and cannot be skipped.')
+    encrypt_safety = strict_safety or ctx.encrypt_by_default()
     ctx.storage.ensure_layout()
     staging = Path(ctx.storage.staging_dir(ctx.job_id))
     # changed: a destructive step started; fresh_apps: deployed from templates; safety_skipped: in-place apps
@@ -1284,6 +1287,8 @@ def run_restore(ctx, params):
             kept_copies.check_space(ctx, plans)  # S4: before anything stops, there must be room for the kept copy of a database service
         device_key = ctx.keys.device_key()
         inplace = [plan for plan in plans if plan.mode == 'inplace']
+        if strict_safety and (len(plans) != 1 or len(inplace) != 1):
+            raise BackupError('invalid-request', 'Strict safety requires an in-place restore.')
         if inplace and encrypt_safety and device_key is None:
             raise BackupError('no-device-key', '原位還原需要這台設備的加密金鑰來建立還原前備份，請先完成金鑰設定。')
         ctx.checkpoint()
@@ -1425,7 +1430,7 @@ def run_restore(ctx, params):
                     if not _packaged_meanwhile(ctx, pending, result):
                         _keep_pending(ctx, pending, result, '作業被要求停止', finished=True)
         # Only after a successful restore, and never the backups this restore depends on (review SEC-2, CR-02).
-        if inplace:
+        if inplace and not strict_safety:
             prune_safety(ctx, [plan.app.id for plan in inplace], exclude={backup_id, result['safety_backup_id']})
         ctx.log('還原完成')
         return result
@@ -1598,7 +1603,8 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
     source_is_safety = meta.get('type') == 'safety'
     # Recovering *to* a pre-restore backup, or the user explicitly accepted it (review CR-16): the current state is
     # the broken one being replaced.
-    allowed = source_is_safety or bool(params.get('allow_no_safety'))
+    strict_safety = params.get('require_encrypted_safety') is True
+    allowed = not strict_safety and (source_is_safety or bool(params.get('allow_no_safety')))
     fresh = any(plan.mode == 'fresh' for plan in plans)
     regained = _regained_bytes(manifest, inplace)
     extracted = sum(int(e.get('size') or 0) for e in manifest.get('entries') or [] if isinstance(e, dict))
@@ -1666,13 +1672,15 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                          f'備份中的資料庫比目前的大（至少多約 {human(growth)}）') +
                         '，應用恢復後的空間可能不足以封裝還原前備份，改在停機期間封裝。')
                 mode['downtime'] = True
+        if strict_safety:
+            mode['downtime'] = True
         if mode.get('downtime'):
             try:
                 _package_in_downtime(ctx, pending, result, staging, extracted)
             except (BackupError, OSError) as error:
                 short = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                          or isinstance(error, BackupError) and error.code == 'insufficient-space')
-                if not short and (not allowed or not isinstance(error, BackupError)):
+                if strict_safety or (not short and (not allowed or not isinstance(error, BackupError))):
                     raise  # writing or verifying failed: a safety backup that could not be made, as before
                 # Short of space, or restoring without a safety backup is accepted: the copy is complete, so it is
                 # packaged after the restore instead and stays for a rollback meanwhile.

@@ -958,6 +958,65 @@ class RestoreCase(FlowCase):
         return {path: base64.b64decode(blob) for path, blob in data['files'].items()}
 
 
+class StrictSafetyTests(RestoreCase):
+    def strict(self, **extra):
+        return flows.run_restore(self.ctx(), dict(
+            {'backup_id': self.backup_id, 'apps': ['woowbk-demo'],
+             'require_encrypted_safety': True}, **extra))
+
+    def test_encrypted_verified_before_restore_even_if_default_disabled(self):
+        self.deps.encrypt_by_default = lambda: False
+        observed = []
+        original = flows._package_in_downtime
+        def package(*args, **kwargs):
+            value = original(*args, **kwargs)
+            observed.append((list(self.world.events), self.storage.index[value].copy()))
+            return value
+        with mock.patch.object(flows, '_package_in_downtime', side_effect=package), \
+                mock.patch.object(flows, 'prune_safety') as prune:
+            result = self.strict()
+        prune.assert_not_called()
+        self.assertEqual(len(observed), 1)
+        events, metadata = observed[0]
+        self.assertFalse(any(event[0] == 'restore' for event in events))
+        self.assertTrue(metadata['encrypted'])
+        self.assertTrue(metadata['verified']['ok'])
+        self.assertEqual(result['safety_backup_id'], metadata['id'])
+        self.assertTrue(result['safety_in_downtime'])
+        self.assertEqual(self.safety_files(metadata['id']),
+                         {'apps/woowbk-demo/volumes/data.tar': b'notes-v2-changed'})
+
+    def test_packaging_failure_leaves_target_unchanged(self):
+        for error in (BackupError('insufficient-space', 'full'),
+                      BackupError('corrupt-archive', 'invalid')):
+            with self.subTest(code=error.code):
+                self.world.events.clear()
+                before = dict(self.world.data)
+                with mock.patch.object(flows, '_package_in_downtime', side_effect=error):
+                    with self.assertRaises(BackupError):
+                        self.strict()
+                self.assertEqual(self.world.data, before)
+                self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+
+    def test_cannot_skip_even_when_restoring_a_safety_backup(self):
+        safety = self.restore()['safety_backup_id']
+        before = dict(self.world.data)
+        self.world.events.clear()
+        with mock.patch.object(flows, '_package_in_downtime',
+                               side_effect=BackupError('insufficient-space', 'full')):
+            with self.assertRaises(BackupError):
+                flows.run_restore(self.ctx(), {'backup_id': safety, 'apps': ['woowbk-demo'],
+                                              'require_encrypted_safety': True})
+        self.assertEqual(self.world.data, before)
+        self.assertFalse(any(event[0] == 'restore' for event in self.world.events))
+
+    def test_conflicting_override_refused(self):
+        before = dict(self.world.data)
+        with self.assertRaises(BackupError):
+            self.strict(allow_no_safety=True)
+        self.assertEqual(self.world.data, before)
+
+
 class RestoreFlowTests(RestoreCase):
     def test_inplace_success(self):
         result = self.restore()
