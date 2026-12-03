@@ -1315,6 +1315,9 @@ def run_restore(ctx, params):
             path = _vpn_source_snapshot(ctx, path, staging)
             ctx.vpn_source_path = path
             ctx.vpn_source_sha256 = util.sha256_file(path)
+            expected_sha256 = meta.get("sha256")
+            if not isinstance(expected_sha256, str) or expected_sha256 != ctx.vpn_source_sha256:
+                raise BackupError("corrupt-archive", "VPN source digest mismatch.")
             header = ctx.archive.read_header(path)
             _require_key(ctx, header)
             if _unauthenticated(meta, header) and params.get('accept_unauthenticated') is not True:

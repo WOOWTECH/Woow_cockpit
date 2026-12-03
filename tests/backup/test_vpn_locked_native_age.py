@@ -112,6 +112,18 @@ class LockedNativeAgeTests(FlowCase):
     def test_tampered_private_source_snapshot_never_starts_restore(self):
         self.run_restore_job(source_tamper=True)
 
+    def test_unregistered_source_digest_refused_before_stop(self):
+        self.storage.index[self.backup_id]["sha256"] = "0" * 64
+        store = jobs.JobStore(self.paths)
+        record = store.create("restore", {"backup_id": self.backup_id, "apps": ["woowbk-demo"],
+                                         "require_encrypted_safety": True}, request_id="req-digest-001")
+        with mock.patch.dict(vpn_safety_scope.SCOPES, {"woowbk-demo": ((), (), ())}):
+            finished = jobs.run_job(self.paths, record["id"], deps=self.deps, handlers={"restore": flows.run_restore})
+        self.assertEqual(finished["state"], "failed")
+        self.assertEqual(finished["error"]["code"], "corrupt-archive")
+        self.assertEqual(self.world.data["woowbk-demo"], b"target-before")
+        self.assertFalse(any(event[0] in ("backup", "kept-stopped", "restore") for event in self.world.events))
+
     def test_source_snapshot_capacity_refusal_precedes_stop(self):
         store = jobs.JobStore(self.paths)
         record = store.create("restore", {"backup_id": self.backup_id, "apps": ["woowbk-demo"],

@@ -4,7 +4,7 @@ Base: 5b778c4. No source service, container, volume, or runtime was operated.
 The VPN product guard remains in place; this change is not permission to run a restore.
 
 The native restore job holds its existing exclusive job lock while it snapshots the
-selected source archive privately, checks the known writer scope and initial unit
+selected source archive privately and compares its SHA-256 with the registered backup metadata before stopping writers, checks the known writer scope and initial unit
 states, stops the units, packages and verifies the age-encrypted safety archive,
 rechecks stopped state and source/safety digests, and consumes a request-bound
 handover immediately before restore. The receipt binds the job, request, source
@@ -17,7 +17,7 @@ Offline verification:
 
     PYTHONPATH=backup-engine python3 -m unittest tests.backup.test_vpn_locked_native_age tests.backup.test_vpn_provider_real_adapter tests.backup.test_vpn_safety_scope tests.backup.test_flows
 
-273 tests passed. The small isolated provider fixture uses real age, the actual
+274 tests passed. The small isolated provider fixture uses real age, the actual
 QuadletPostgresAdapter and native archive/provider code with local synthetic data;
 its systemd and Podman transports are substitutes and it does not establish a
 real service fence or exercise a live mount namespace. Other flow tests use test
