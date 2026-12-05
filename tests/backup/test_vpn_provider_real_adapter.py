@@ -14,24 +14,22 @@ from woowbackup.vpn_native_handover import NativeVpnHandover
 from tests.backup.test_flows import FlowCase
 from tests.backup.test_podman import UnshareLocalRunner, owner_lookup
 
-TOOLS = Path("/home/woowtechcluster1/work/paas-portability-evidence-20261201/bin")
-PINS = {"age": "529450dfeaf3055cb24d76789d0b1f5eb8cd23e03dc4add64f84776df1272b02",
-        "age-keygen": "d0396b4f7f9363f600a7093dc72a8641e24995f77436bd9549e3678168d9d144"}
+from tests.backup.crypto_tools import age_tools
+
 
 
 class NativeAdapterHandoverFixture(FlowCase):
     def setUp(self):
         super().setUp()
-        for name, digest in PINS.items():
-            self.assertEqual(hashlib.sha256((TOOLS / name).read_bytes()).hexdigest(), digest)
+        tools = age_tools(self)
         key = self.root / "identity"
-        subprocess.run([str(TOOLS / "age-keygen"), "-o", str(key)], check=True, capture_output=True)
-        recipient = subprocess.check_output([str(TOOLS / "age-keygen"), "-y", str(key)]).strip().decode()
+        subprocess.run([str(tools["age-keygen"]), "-o", str(key)], check=True, capture_output=True)
+        recipient = subprocess.check_output([str(tools["age-keygen"]), "-y", str(key)]).strip().decode()
         self.keys.device = KeyInfo(key_id_for(recipient), recipient, key, "device", "2026-11-01T00:00:00Z")
         self.archive = self.deps.archive = archive
         original = util.find_tool
         patch = mock.patch.object(util, "find_tool",
-            side_effect=lambda name: str(TOOLS / name) if name in PINS else original(name))
+            side_effect=lambda name: str(tools[name]) if name in tools else original(name))
         patch.start(); self.addCleanup(patch.stop)
         self.source_id = self.backup()["backup_id"]
 
