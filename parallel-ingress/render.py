@@ -286,7 +286,9 @@ def render(c, out, root=Path('/')):
         p.write_bytes(data)
     spec = importlib.util.spec_from_file_location('parallel_pwa', SOURCE/'pwa-gateway/render.py')
     pwa = importlib.util.module_from_spec(spec); spec.loader.exec_module(pwa)
-    pwa.render(c['brand'], out/'public/pwa')
+    # This legacy entrance already explicitly requires public_origin and two
+    # authenticated gateways. Its own nginx is rendered above, not this PWA file.
+    pwa.render(c['brand'], out/'public/pwa', 'cloudflare')
     profile=brand_profile.load_profile(c['brand'])
     icon_hash=digest(brand_profile.branding_assets(profile)['favicon.ico'])[:12]
     # Cockpit can reassign its favicon after login; keep this entrance's icon

@@ -162,7 +162,7 @@ sys.exit(97)
         env = dict(self.env)
         if requested is not None:
             env['BRAND'] = requested
-        return subprocess.run(['/bin/bash', str(ROOT / installer / 'install.sh'), '127.0.0.1'],
+        return subprocess.run(['/bin/bash', str(ROOT / installer / 'install.sh'), *(['--mode', 'cloudflare', '--cockpit-origin', 'https://console.example.test'] if installer == 'pi-web-integration' else ['--pi-web-mode', 'cloudflare'])],
                               cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
 
     def assert_rejected_without_commands(self, installer, requested=None):
@@ -189,7 +189,7 @@ sys.exit(97)
     def test_valid_and_absent_profiles_reach_the_guard_after_preflight(self):
         # Prove the harness distinguishes a successful preflight. Stop at the
         # first subsequent command, so no network/service/deployment occurs.
-        for installer, first in (('pi-web-integration', 'ip'), ('pwa-gateway', 'mktemp')):
+        for installer, first in (('pi-web-integration', 'unexpected-python-command'), ('pwa-gateway', 'unexpected-python-command')):
             for brand in ('apporo', 'woowtech', None):
                 with self.subTest(installer=installer, brand=brand):
                     if brand is None:

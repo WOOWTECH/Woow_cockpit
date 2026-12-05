@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#6183FC">
+  <title>Pi Agent</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="../../static/branding.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <section id="gate" class="panel" aria-labelledby="title">
+      <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12S6.48 22 12 22 22 17.52 22 12 17.52 2 12 2M11 19.93C7.05 19.44 4 16.08 4 12C4 11.38 4.08 10.79 4.21 10.21L9 15V16C9 17.1 9.9 18 11 18M17.9 17.39C17.64 16.58 16.9 16 16 16H15V13C15 12.45 14.55 12 14 12H8V10H10C10.55 10 11 9.55 11 9V7H13C14.1 7 15 6.1 15 5V4.59C17.93 5.77 20 8.64 20 12C20 14.08 19.2 15.97 17.9 17.39Z"/></svg></div>
+      <h1 id="title">Pi Agent</h1>
+      <p id="status" role="status">正在連接 VPN 中的 Pi Agent…</p>
+      <p>請在這台手機或電腦開啟 Tailscale，連接 <span id="tailnet-label">部署指定的 VPN 網路</span>。連線成功後，Pi Agent 會直接顯示在 Cockpit 裡。</p>
+      <p>如果瀏覽器詢問是否允許存取區域網路或本機網路，請允許這個 Cockpit 網站。</p>
+      <div class="actions">
+        <button id="retry" type="button">重新連線</button>
+        <a id="vpn-link" target="_blank" rel="noopener noreferrer">另開 VPN 頁面</a>
+      </div>
+    </section>
+    <iframe id="pi" title="Pi Agent" hidden referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals" allow="clipboard-read; clipboard-write"></iframe>
+    <button id="reconnect" type="button" class="reconnect" hidden>連線說明</button>
+  </main>
+</body>
+</html>

@@ -27,7 +27,7 @@ sudo env PYTHONDONTWRITEBYTECODE=1 python3 scripts/manage.py verify
 
 此處省略 `--brand` 會保留已安裝品牌，省略 `--service-owner` 會保留已有 owner 設定；WOOW 主入口仍應是 woowtech。不要為新增 Apporo 入口而將主要安裝器設為 `--brand apporo`。共同安裝器原有的服務與備份 timer 語義仍適用；共同後端同步與入口新增分別驗證。本流程以已有共同套件及 owner 設定的主機為前提，新主機先依[主安裝說明](../README.md)建立共同層。
 
-還需要已由 [`pi-web-integration/install.sh`](../pi-web-integration/README.md) 安裝的 `woowpiweb` Cockpit package，以及正在運行、已啟用自身密碼保護的原生 Pi Web。主要 `scripts/manage.py install` 不會代裝這個獨立 Pi package。若缺少，先依該整合文件使用這台主機原有的 LAN／VPN／public 參數安裝；不要為第二入口猜測參數或重設主入口的網路設定。
+還需要已由 [`pi-web-integration/install.sh`](../pi-web-integration/README.md) 安裝的 `woowpiweb` Cockpit package，以及正在運行、已啟用自身密碼保護的原生 Pi Web。主要 `scripts/manage.py install` 不會代裝這個獨立 Pi package。若缺少，先依該整合文件明確選 `--mode cloudflare`，並完成既有入口遷移後安裝；不要為第二入口猜測參數或重設主入口的網路設定。
 
 部署 owner 的 rootless Podman、systemd user manager 與 `~/.config/containers/systemd/` 必須已可用。`node_path` 只允許 `/usr/bin/node` 或 `/usr/local/lib/woow-node/node`，執行檔須由 root 擁有且 group／other 不可寫入；沿用 Pi 整合要求的 Node 版本，不使用一般帳號家目錄中的 Node。
 
@@ -69,9 +69,9 @@ sudoedit /etc/cockpit/parallel-ingress-config/apporo.json
 從同一份固定且乾淨的 checkout 執行：
 
 ```bash
-sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py plan \
+sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py plan --pi-web-mode cloudflare \
   --config /etc/cockpit/parallel-ingress-config/apporo.json
-sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py install \
+sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py install --pi-web-mode cloudflare \
   --config /etc/cockpit/parallel-ingress-config/apporo.json
 sudo env PYTHONDONTWRITEBYTECODE=1 python3 parallel-ingress/manage.py verify --instance apporo
 ```
@@ -116,3 +116,5 @@ rollback 依該 instance 的 transaction journal 還原入口 release、Quadlet�
 ## 實機驗收工具
 
 `tests/parallel-ingress-live.mjs` 使用環境變數 `COCKPIT_URL`、`COCKPIT_USER`、`COCKPIT_PASSWORD`，驗證登入、提權、實際備份／排程／服務資料、手機主題與 PWA manifest；不修改排程或啟停應用。`tests/pi-web-public-live.mjs` 另驗證 Pi 自身登入、主題與串流；Apporo 設 `PI_WEB_EXPECTED_ACCENT=#8B6B24`，需要真實對話時才設 `PI_WEB_CHAT_TEST=1`。畫面參考的 17 個位置會顯示「尚未建立此設備的畫面紀錄」；可重現來源不攜帶客戶實機截圖，也不會要求不存在的圖片。
+
+新版本的 plan/install 必須明確傳 `--pi-web-mode cloudflare`；缺少、重複或選 vpn 都拒絕。本雙品牌公開入口僅支援同網域 Pi；需要私有 VPN Pi 時使用標準 Pi 安裝器的 `--mode vpn`。主機已記錄 VPN 模式時，parallel install 也會停止，避免新增另一個公開 Pi 入口。verify/rollback 保留原有操作參數。

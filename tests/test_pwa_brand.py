@@ -17,7 +17,7 @@ class PwaBrandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for brand, color in [('woowtech', '#6183fc'), ('apporo', '#8B6B24')]:
                 out = Path(tmp) / brand
-                renderer.render(brand, out)
+                renderer.render(brand, out, 'cloudflare')
                 manifest = json.loads((out / 'assets/manifest.webmanifest').read_text())
                 for key in ('id', 'start_url', 'scope', 'display', 'icons', 'description'):
                     self.assertEqual(manifest[key], original[key])
@@ -35,7 +35,7 @@ class PwaBrandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'invalid'
             with self.assertRaises(ValueError):
-                renderer.render('../apporo', out)
+                renderer.render('../apporo', out, 'cloudflare')
             self.assertFalse(out.exists())
 
 

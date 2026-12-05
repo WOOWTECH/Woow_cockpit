@@ -185,6 +185,8 @@ def restore(c, record):
 
 def install(c):
     if os.geteuid()!=0:raise ValueError('install requires sudo')
+    from scripts.pi_web_mode import check_state
+    check_state('cloudflare')
     meta=metadata(c)
     base,qpath=paths(c)
     # A common backend may have been upgraded while this entrance still serves an
@@ -384,9 +386,13 @@ def main():
     parser.add_argument('action',choices=['plan','install','verify','rollback'])
     parser.add_argument('--config',type=Path)
     parser.add_argument('--instance')
+    parser.add_argument('--pi-web-mode', choices=['cloudflare', 'vpn'], action='append',
+                        help='Required for plan/install. This public parallel entrance supports cloudflare only; use the standard Pi installer for VPN.')
     args=parser.parse_args()
     try:
         if args.action in ('plan','install'):
+            if args.pi_web_mode != ['cloudflare']:
+                parser.error('Choose --pi-web-mode cloudflare exactly once for this public entrance, or use pi-web-integration/install.sh --mode vpn for private Pi.')
             if not args.config:parser.error('--config required')
             c=read_config(args.config)
             if args.action=='plan':

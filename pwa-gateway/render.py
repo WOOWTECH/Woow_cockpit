@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Render one brand's PWA assets; never change proxy routes or service identity."""
+"""Render branded PWA assets with an explicitly selected Pi exposure mode."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -10,13 +11,15 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from brand_profile import asset_mapping, load_profile
+from pi_web_mode import mode as validate_mode
 
 
-def render(brand, output):
+def render(brand, output, pi_web_mode):
+    validate_mode(pi_web_mode)
     profile = load_profile(brand, source_root=ROOT)
     color = profile['colors']['light']['primary']
     manifest = json.loads((HERE / 'assets/manifest.webmanifest').read_text())
-    nginx = (HERE / 'nginx.conf').read_text()
+    nginx = (HERE / ('nginx.conf' if pi_web_mode == 'cloudflare' else 'nginx-vpn.conf')).read_text()
     # Keep URLs, scope and ID identical so installed applications retain their
     # identity and all Cockpit/Pi routes keep the same authentication boundary.
     if brand == 'apporo':
@@ -47,15 +50,20 @@ def render(brand, output):
     else:
         (output / 'assets/manifest.webmanifest').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
     (output / 'nginx.conf').write_text(nginx)
-    return {'brand': brand, 'output': str(output), 'routes_changed': False}
+    record = {'schema': 1, 'mode': pi_web_mode, 'nginx_sha256': hashlib.sha256(nginx.encode()).hexdigest()}
+    (output / 'pi-web-mode.json').write_text(json.dumps(record, indent=2) + '\n')
+    return {'brand': brand, 'output': str(output), 'pi_web_mode': pi_web_mode}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--brand', choices=('woowtech', 'apporo'), required=True)
+    parser.add_argument('--pi-web-mode', choices=('cloudflare', 'vpn'), required=True, action='append')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    print(json.dumps(render(args.brand, args.output)))
+    if len(args.pi_web_mode) != 1:
+        parser.error('--pi-web-mode must be supplied exactly once.')
+    print(json.dumps(render(args.brand, args.output, args.pi_web_mode[0])))
 
 
 if __name__ == '__main__':

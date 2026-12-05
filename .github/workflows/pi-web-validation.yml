@@ -1,10 +1,19 @@
 name: Validate Pi Web integration
 on:
   push:
-    branches: [feat/cockpit-piweb]
+    branches: [main, feat/cockpit-piweb]
+    paths:
+      - 'pi-web-integration/**'
+      - 'pwa-gateway/**'
+      - 'scripts/pi_web_mode.py'
+      - 'tests/test_pi_deployment.py'
+      - '.github/workflows/pi-web-validation.yml'
   pull_request:
     paths:
       - 'pi-web-integration/**'
+      - 'pwa-gateway/**'
+      - 'scripts/pi_web_mode.py'
+      - 'tests/test_pi_deployment.py'
       - '.github/workflows/pi-web-validation.yml'
 permissions:
   contents: read
@@ -19,6 +28,9 @@ jobs:
       - name: Gateway safety and syntax checks
         run: |
           bash -n pi-web-integration/install.sh
+          bash -n pwa-gateway/install.sh
           node --check pi-web-integration/gateway.mjs
           node --check pi-web-integration/package/app.js
+          node --check pi-web-integration/vpn-package/app.js
           node --test pi-web-integration/tests/*.mjs
+          python3 -m unittest tests.test_pi_deployment tests.test_pwa_brand tests.test_runtime_brand -v
