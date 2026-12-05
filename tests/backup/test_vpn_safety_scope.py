@@ -11,9 +11,7 @@ import unittest
 from woowbackup import vpn_safety_scope as scope
 from woowbackup.errors import BackupError
 
-TOOLS = Path("/home/woowtechcluster1/work/paas-portability-evidence-20261201/bin")
-PINS = {"age": "529450dfeaf3055cb24d76789d0b1f5eb8cd23e03dc4add64f84776df1272b02",
-        "age-keygen": "d0396b4f7f9363f600a7093dc72a8641e24995f77436bd9549e3678168d9d144"}
+from tests.backup.crypto_tools import age_tools
 
 def fixture(app_id):
     volumes, secrets, configs = scope.SCOPES[app_id]
@@ -58,22 +56,19 @@ class ScopeTests(unittest.TestCase):
                     scope.check_capture(app, rows, entries)
 
     def test_existing_age_roundtrip_and_corruption(self):
-        for name, pin in PINS.items():
-            path = TOOLS / name
-            self.assertTrue(path.is_file() and os.access(path, os.X_OK))
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), pin)
+        tools = age_tools(self)
         with tempfile.TemporaryDirectory(prefix="vpn-safety-age-") as folder:
             key = Path(folder) / "identity"
-            subprocess.run([str(TOOLS / "age-keygen"), "-o", str(key)], check=True, capture_output=True)
-            recipient = subprocess.check_output([str(TOOLS / "age-keygen"), "-y", str(key)]).strip().decode()
+            subprocess.run([str(tools["age-keygen"]), "-o", str(key)], check=True, capture_output=True)
+            recipient = subprocess.check_output([str(tools["age-keygen"]), "-y", str(key)]).strip().decode()
             sample = b"synthetic vpn fixture only\x00"
-            ciphertext = subprocess.run([str(TOOLS / "age"), "-r", recipient], input=sample,
+            ciphertext = subprocess.run([str(tools["age"]), "-r", recipient], input=sample,
                                         check=True, capture_output=True).stdout
-            decoded = subprocess.run([str(TOOLS / "age"), "-d", "-i", str(key)], input=ciphertext,
+            decoded = subprocess.run([str(tools["age"]), "-d", "-i", str(key)], input=ciphertext,
                                      check=True, capture_output=True).stdout
             self.assertEqual(decoded, sample)
             damaged = bytearray(ciphertext); damaged[-1] ^= 1
-            failed = subprocess.run([str(TOOLS / "age"), "-d", "-i", str(key)], input=damaged,
+            failed = subprocess.run([str(tools["age"]), "-d", "-i", str(key)], input=damaged,
                                     capture_output=True)
             self.assertNotEqual(failed.returncode, 0)
 
@@ -81,6 +76,7 @@ class ScopeTests(unittest.TestCase):
 class LockedAgeJobTests(unittest.TestCase):
     """Exercise actual job locking with a synthetic handler, not the VPN provider."""
     def run_fixture(self, tamper):
+        tools = age_tools(self)
         import json
         from woowbackup import jobs
         from woowbackup.paths import Paths
@@ -95,8 +91,8 @@ class LockedAgeJobTests(unittest.TestCase):
             target = root / "target"
             target.write_bytes(b"before")
             key = root / "identity"
-            subprocess.run([str(TOOLS / "age-keygen"), "-o", str(key)], check=True, capture_output=True)
-            recipient = subprocess.check_output([str(TOOLS / "age-keygen"), "-y", str(key)]).strip().decode()
+            subprocess.run([str(tools["age-keygen"]), "-o", str(key)], check=True, capture_output=True)
+            recipient = subprocess.check_output([str(tools["age-keygen"]), "-y", str(key)]).strip().decode()
 
             def handler(ctx, job_params):
                 self.assertFalse(jobs.lock_is_free(paths))
@@ -105,11 +101,11 @@ class LockedAgeJobTests(unittest.TestCase):
                 payload = json.dumps({"request_id": record["request_id"], "source": job_params["backup_id"],
                                       "state": hashlib.sha256(target.read_bytes()).hexdigest()},
                                      sort_keys=True).encode()
-                sealed = subprocess.run([str(TOOLS / "age"), "-r", recipient], input=payload,
+                sealed = subprocess.run([str(tools["age"]), "-r", recipient], input=payload,
                                         check=True, capture_output=True).stdout
                 if tamper:
                     sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
-                opened = subprocess.run([str(TOOLS / "age"), "-d", "-i", str(key)], input=sealed,
+                opened = subprocess.run([str(tools["age"]), "-d", "-i", str(key)], input=sealed,
                                         capture_output=True)
                 if opened.returncode != 0 or opened.stdout != payload:
                     raise BackupError("job-failed", "Synthetic encrypted safety verification failed.")

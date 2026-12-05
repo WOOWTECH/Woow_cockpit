@@ -24,3 +24,5 @@ services were not started. This validation does not establish installed-helper
 deployment, external writer fencing, crash recovery, Headplane acceptance,
 PaaS roundtrip or second-host restoration. Keep the upstream PR as a draft and
 keep PaaS's unsupported-helper guard until installed-package/live acceptance.
+
+Clean GitHub CI then executed 4,086 repository tests (15 optional real-fixture skips) and found three more age calls in test_vpn_safety_scope still bound to the old host. This follow-up uses the same portable real-tool lookup there; the complete safety-scope module is rechecked before publication. Production helper bytes remain unchanged from a5ec.
