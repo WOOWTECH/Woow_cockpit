@@ -26,6 +26,12 @@ sudo python3 scripts/manage.py verify
 
 安裝後請登出再登入並強制重新整理，讓 Cockpit 更新套件清單和瀏覽器快取。登入後「工具 → 畫面參考」對應 `/woowtechpreview`。防火牆、可信憑證及帳號權限由設備管理者依環境設定，見[部署說明](docs/deployment.md)。
 
+## Pi Agent 部署必須選一種連線方式
+
+Pi 套件為獨立部署。新部署與更新都必須明確選 `--mode cloudflare`（同網域公開代理＋Cockpit／Pi 雙重登入）或 `--mode vpn`（裝置透過 Tailscale 私有 HTTPS 內嵌）。沒有預設，不接受舊 LAN／VPN 位置參數或同時選兩種。PWA 部署也必須指定相同的 `--pi-web-mode`，VPN 模式不包含公開 Pi upstream。
+
+完整安裝、GCP userspace Tailscale／Podman 範例、手機驗證及舊設備遷移，見 **[Pi Agent 兩種部署方式](pi-web-integration/README.md)**。模式檢查只作用於本倉庫的 Pi／PWA 部署流程，品牌與備份更新不會暗中改動 Pi。Git push 不會自動切換現有設備。
+
 ## 包含什麼
 
 | 項目 | 現況 |

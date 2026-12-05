@@ -1,77 +1,209 @@
-# Cockpit Pi Web 側邊欄
+# Cockpit 裡的 Pi Agent：部署時必須二選一
 
-Cockpit 362 的獨立 package 與 gateway，從側邊欄開啟主機既有的 Pi Web。使用者需要先登入 Cockpit，再以 Pi Web 自己的密碼登入；當 Pi Web 密碼保護未啟用或無法確認時 gateway 拒絕代理。Pi Web 原始資料、設定與服務都沿用。
+後續使用本倉庫部署 Pi 整合，**每次都必須明確選 `cloudflare` 或 `vpn`，沒有預設值**。安裝器拒絕省略、重複或混用模式；舊版的 LAN／VPN IP 位置參數不再接受。一般的 `scripts/manage.py install` 仍只管理品牌／服務／備份頁，不會暗中替你選擇 Pi 的連線方式。
 
-## 網路方式
+| 模式 | 外層 Cockpit | Pi 的網址／路徑 | 誰負責限制使用 |
+| --- | --- | --- | --- |
+| `cloudflare` | 公開 HTTPS | 同網域 `/pi-web/` | 閘道驗證 Cockpit，再由 Pi 自己的登入驗證 |
+| `vpn` | 可用公開 HTTPS | 另一個私有 HTTPS，例如 Tailscale `*.ts.net` | Tailnet／ACL 控制可達性；Pi 應用登入依部署另設 |
 
-本機區網與 VPN 入口均使用 HTTP。VPN 流量是否加密取決於 VPN；區網 HTTP 本身不加密。各 gateway 只綁定安裝時指定的 IP。另可設定一個明確的對外 HTTPS origin，由本專案的 PWA gateway 在同網域代理 Pi Web；公開用的 Pi gateway 僅監聽 loopback，不直接公開 LAN HTTP gateway。
+兩種方式都在 Cockpit 的 `woowpiweb` 套件內開啟現有 Pi；不複製 Pi、不同步不同主機的對話、不建立 AI 模型帳號，也不提供每位 Cockpit 使用者獨立的 Pi 資料空間。一次部署只選一個前端模式；不再由瀏覽器自動在公開與 VPN 入口間切換。
 
-HTTP 非安全瀏覽器環境可能限制剪貼簿、service worker 及其他只在安全環境提供的網頁功能；實際能力取決於瀏覽器及 Pi Web 功能。Pi Web 中限制在 localhost 的 OS 本機操作也可能不可用。
+## 共同前置條件
 
-## 安裝
+- 已有 Ubuntu、Cockpit 362+，以及在主機 `127.0.0.1:30141` 提供服務的 Pi。Pi 可以是原生服務或 Podman 容器；本安裝器不安裝／重啟 Pi。
+- Cockpit 的 loopback HTTP backend 為 `127.0.0.1:9090`，Origins、ProtocolHeader、可信 HTTPS 與帳號已按環境設定。
+- Pi 安裝器使用 Python 3 標準庫；公開驗證閘道另需 `/usr/bin/node` 20+。
+- PWA 與私有代理使用既有 rootless Podman 服務擁有者。以下 `/home/operator`、網域與容器名稱都是範例，需改成部署設備的實際值。
+- 安裝器保留已安裝的 WOOW／Apporo 品牌，不允許透過這次整合偷換品牌。
+- PWA 部署也必須指定同一個模式。Pi `--apply` 會核對 PWA 成功重啟後的安裝紀錄與設定檔 SHA-256；僅 render 的離線檔案不算已部署。
 
-需要 Ubuntu、systemd `DynamicUser`、Node.js 20+、Cockpit 與已啟用密碼保護的 Pi Web。本機 Cockpit 使用 `127.0.0.1:9090`，Pi Web upstream 為 `127.0.0.1:30141`。不同設備需先依實況調整並驗證。
+只看配置、不寫檔：
 
 ```bash
-# 只提供 LAN
-sudo bash pi-web-integration/install.sh 192.168.2.46 19094
-# 同時提供 LAN 與設備上的 VPN IPv4
-sudo bash pi-web-integration/install.sh 192.168.2.46 19094 100.112.140.82
-# 同時提供 Cloudflare HTTPS（需先部署 pwa-gateway，並設定 Cockpit Origins）
-sudo bash pi-web-integration/install.sh 192.168.2.46 19094 100.112.140.82 https://console.example.com
+bash pi-web-integration/install.sh --mode cloudflare \
+  --cockpit-origin https://console.example.com --plan
+
+bash pi-web-integration/install.sh --mode vpn \
+  --cockpit-origin https://console.example.com \
+  --vpn-origin https://device.tail123.ts.net \
+  --tailnet-label '公司的 Tailscale 網路' --plan
 ```
 
-安裝器不修改 Cockpit 或防火牆設定。Cockpit 需允許 HTTP，例如在既有 `[WebService]` 的 `Origins` 加入所使用的 `http://<ip>:9090` 並保留既有來源，確認 `AllowUnencrypted` 設定，再依 Cockpit 文件重啟服務。防火牆須分別限定 LAN 網段與 VPN 介面、目的 IP 和 19094/tcp；不要開放原生 Pi Web port。參考主機的 VPN 規則限 `tailscale0` 和 VPN IP。VPN 介面未就緒時服務可能暫時失敗並由 systemd 重試。
+省略 `--apply` 時只列計畫。`--output /一個空資料夾` 可輸出離線檔案包，不接觸主機的服務／網路。兩個 HTTPS origin 都必須是完整小寫 DNS origin，不接受路徑、帳密、萬用字元或自訂埠；VPN origin 必須不同於 Cockpit origin。URL 格式驗證不會證明該服務只在 VPN 可達，仍須完成下方 Tailnet／Funnel／公開入口驗證。
 
-若曾安裝 VPN／公開 gateway，後續重裝時請繼續提供第三／第四個參數；省略參數不會移除先前服務或防火牆規則，但套件會依此次參數更新入口清單。舊版建立的憑證保留在磁碟但本版 gateway 不使用。安裝過程不會重啟 Pi Web。
+## A．Cloudflare 同網域代理
 
-使用 `http://<已設定的IP>:9090` 或已設定的公開 HTTPS 網址登入，點「工具 → Pi Web」，再登入 Pi Web。要變更 IP／網域，需同步調整 Cockpit Origins、systemd、套件設定及防火牆。
+```text
+瀏覽器 → Cloudflare Tunnel → PWA Nginx :29091
+                                  ├─ Cockpit :9090
+                                  └─ Pi 驗證閘道 :19095 → Pi :30141
+```
 
-## Cloudflare 同網域入口
+### 1. 先啟用 Pi 自己的登入
 
-公開入口使用 `/pi-web/`，經 PWA gateway 轉到 `127.0.0.1:19095` 的 `woowtech-piweb-gateway-public.service`。其 `PI_GATEWAY_PUBLIC_ORIGIN` 必須是明確的 HTTPS origin，不能是任意訪客送來的 Host／代理標頭。它以 HTTPS 協定標頭向 loopback Cockpit 檢查 Secure session，並繼續要求 Pi Web 自己的密碼登入；Cockpit cookie 不會轉交 Pi Web。
+公開閘道每次請求都檢查 Cockpit 工作階段，以及 Pi `/api/web-auth` 的登入功能是否已啟用；兩者驗證失敗不放行。安裝前也會檢查本機 Pi 的登入功能。登入 Cockpit 不等於登入 Pi：Pi 仍使用自己的 `pi_web_session`。
 
-目前 Pi Web 的 Next.js 成品使用根目錄資源及 API。PWA gateway 因此保留 `/_next/`、`/api/`、`/icons/`、`/paseo-web/`、Pi 登入／Omnigent／Paseo 頁面等路徑給此整合；Pi iframe 的文件及 RSC 導航也送往 Pi。`/cockpit/` 與 `/woow-pwa/` 仍送往各自的服務，最上層 `/` 開啟 Cockpit。SSE 關閉反向代理緩衝，WebSocket 支援 Upgrade。部署新版本 Pi Web 時須重新核對新增路徑。
-
-Pi Web 原生的 `/sw.js` 要求控制整個 `/`；公開整合不提供這支 worker，避免其離線快取影響 Cockpit。嵌入模式依賴網路，Cockpit PWA 本身的 manifest 與安裝功能由 PWA gateway 提供。Pi Web 與 Cockpit 共用網站 origin，應視為同一個受信任的網站；本整合不提供兩者之間的 origin 隔離。
-
-如果同一瀏覽器先前用 HTTPS 登入同一個 IP，轉為 HTTP 時可能因既有 `Secure` Cockpit cookie 阻擋新 cookie 而反覆回到登入頁。可先以無痕視窗測試，或清除該 IP 的網站資料後重新登入；清除網站資料也可能使該 IP 的其他服務登出，但不會刪除伺服器上的對話。
-
-## 驗證與操作限制
-
-- 每個請求向 `127.0.0.1:9090/cockpit/login` 驗證 Cockpit 的 HTTP session，再檢查 Pi Web 密碼保護；在長 SSE／WebSocket 期間定期重新確認。
-- `/cockpit/login` 並非 Cockpit 官方承諾穩定的外部 REST API。Cockpit 升級前後必須重新驗證登入、登出、長連線及授權；驗證失敗時 gateway 拒絕代理。
-- Gateway 不將 Cockpit cookie 傳至 Pi Web，並只允許 Pi Web 的 session cookie 從 upstream 設定。狀態變更檢查 Origin，並檢查 Host 與跨站請求。
-- 所有擁有兩組登入資訊的人操作同一份 Pi Web 資料；沒有依 Cockpit 使用者隔離對話或權限。
+### 2. 以 rootless Podman 的實際擁有者安裝 PWA
 
 ```bash
+bash pwa-gateway/install.sh --pi-web-mode cloudflare
+```
+
+Cloudflare／CF Web GUI 的公開網域來源接 `http://localhost:29091`。這裡的 localhost 必須是 cloudflared 實際能到達的主機網路；隔離容器不能假設 localhost 指到宿主機。
+
+### 3. 安裝公開 Pi 整合
+
+```bash
+sudo bash pi-web-integration/install.sh --mode cloudflare \
+  --cockpit-origin https://console.example.com \
+  --pwa-config /home/operator/.local/share/woowtech-cockpit-pwa/nginx.conf \
+  --apply
+```
+
+只啟動 `woowtech-piweb-gateway-public.service`，綁定 `127.0.0.1:19095`。不再順帶建立 LAN HTTP／VPN HTTP gateway。套件只在精確的 Cockpit HTTPS origin 載入 `/pi-web/`，CSP 只允許同源 iframe。
+
+PWA 保留 Pi 的 `/_next/`、`/api/`、`/icons/`、`/paseo-web/`、登入／Omnigent／Paseo 頁面、iframe 與 RSC 路由；`/cockpit/` 和 `/woow-pwa/` 優先。SSE 關閉緩衝，WebSocket 支援 Upgrade。Pi 升級後需核對新增路徑。
+
+### 4. 驗收公開入口
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' https://console.example.com/pi-web/
+curl -s -o /dev/null -w '%{http_code}\n' https://console.example.com/api/sessions
+# 未帶登入 Cookie：兩者都應為 401
+```
+
+接著登入 Cockpit → 工具 → Pi Web → 登入 Pi，測試頁面、API、串流與登出。Cloudflare Tunnel 本身不是 Cloudflare Access；本方案的驗證來自 Cockpit 閘道與 Pi。閘道不把 Cockpit Cookie 轉交 Pi，限制 Origin／Host，並阻擋共用來源的 Pi `/sw.js`。長連線會週期檢查工作階段；登出 Cockpit 不代表刪除 Pi 的獨立 Cookie。
+
+`/cockpit/login` 是閘道使用的 Cockpit 行為，不是官方承諾穩定的外部 API；Cockpit 升級前後要重新測試。
+
+## B．VPN 私有 HTTPS 內嵌（GCP 做法）
+
+```text
+同一台手機／電腦
+ ├─ 公開 HTTPS → Cloudflare → PWA（vpn 模式）→ Cockpit
+ └─ 裝置的 Tailscale → 私有 HTTPS Serve → loopback Nginx :19095 → Pi :30141
+```
+
+**連 VPN 的是使用者裝置，不是 Cockpit 替瀏覽器連線。** 這個模式的公開 PWA 沒有 Pi upstream，也不依 iframe／RSC 標頭把請求送入 Pi；公開 `/pi-web` 與 `/pi-web/…` 回 404。
+
+### 1. 準備官方 Tailscale
+
+讓主機與使用者裝置加入指定 Tailnet，設定 ACL／grants，只允許所需成員連到服務。主機需已有 HTTPS 憑證能力；本安裝器不建立／重設 VPN 身分、不啟用 Funnel、不更改 ACL 或防火牆。
+
+### 2. 部署只代理 Cockpit 的公開 PWA
+
+以 rootless Podman 擁有者執行：
+
+```bash
+bash pwa-gateway/install.sh --pi-web-mode vpn
+```
+
+如使用 Cloudflare 管理 Cockpit，公開路由仍接 `:29091`；**不要把 Cloudflare 路由指到下方私有 Pi 代理 `:19095`**。
+
+### 3. 安裝 VPN Pi 套件與私有代理設定
+
+```bash
+sudo bash pi-web-integration/install.sh --mode vpn \
+  --cockpit-origin https://console.example.com \
+  --vpn-origin https://device.tail123.ts.net \
+  --tailnet-label '公司的 Tailscale 網路' \
+  --pwa-config /home/operator/.local/share/woowtech-cockpit-pwa/nginx.conf \
+  --apply
+```
+
+這一步安裝「Pi Agent」選單、連線失敗／重試介面、主題檔、CSP，以及下列待啟動的私有代理檔案；**成功輸出代表套件與設定已寫入，尚不代表 VPN 網路可用**：
+
+- `/etc/woowtech-cockpit/pi-web/vpn-nginx.conf`
+- `/usr/local/share/woowtech-cockpit/pi-web/woow-pi-vpn-proxy.container`
+
+套件沒有硬編碼實機帳號、網域或密碼。連線探測是 `no-cors`、`credentials: omit` 的 GET，只證明請求能到達，不讀回應內容、不能判斷 HTTP 成功或 Pi 已登入；之後由 iframe 顯示實際服務頁面／登入頁。
+
+### 4. 啟動私有 Nginx（新部署範例）
+
+先確認 `127.0.0.1:19095` 沒有既有服務。GCP 現有部署已有此埠的代理，應核對／調整原代理，不能再啟動第二個搶同一埠的容器。
+
+以實際服務擁有者執行：
+
+```bash
+install -d -m 0755 "$HOME/.config/containers/systemd"
+install -m 0644 \
+  /usr/local/share/woowtech-cockpit/pi-web/woow-pi-vpn-proxy.container \
+  "$HOME/.config/containers/systemd/woow-pi-vpn-proxy.container"
+systemctl --user daemon-reload
+systemctl --user start woow-pi-vpn-proxy.service
+systemctl --user is-active woow-pi-vpn-proxy.service
+```
+
+代理使用與本倉庫 PWA 相同的 Nginx 映像系列，host network 但只監聽 loopback。它保留串流／WebSocket，限制瀏覽器 Origin，加入：
+
+```http
+Content-Security-Policy: frame-ancestors 'self' https://console.example.com
+```
+
+Pi 上游原有 CSP 仍保留，若其中也設定 frame-ancestors，兩份政策都要允許 Cockpit；不能靠新標頭放寬原有政策。範本移除 X-Frame-Options，改由精確的 frame-ancestors 控制內嵌。
+
+### 5. 啟用私有 Tailscale Serve
+
+GCP 採既有 userspace Podman 容器；以該容器的擁有者執行：
+
+```bash
+podman exec woow-tailscale tailscale serve \
+  --bg --https=443 http://127.0.0.1:19095
+podman exec woow-tailscale tailscale serve status
+podman exec woow-tailscale tailscale funnel status
+```
+
+原生主機 Tailscale 則使用：
+
+```bash
+tailscale serve --bg --https=443 http://127.0.0.1:19095
+tailscale serve status
+tailscale funnel status
+```
+
+兩組指令擇一，依現有 Tailscale 執行環境選用。容器必須能存取代理的 loopback；不可把隔離容器的 localhost 當成主機。不要為套用指令建立第二個 Tailscale 身分，也不要用 `serve reset` 清掉別人的轉送。確認目前 443 沒有其他服務，Funnel 沒有把這個入口公開。
+
+### 6. 手機／瀏覽器驗收
+
+1. 手機連 Tailscale，直接開 `https://device.tail123.ts.net/`，先確認私有入口正常。
+2. 登入 `https://console.example.com`，工具 → Pi Agent。需要時允許該 Cockpit 網站存取本地網路。
+3. Pi 載入後測試 API 與串流；HTTPS 頁面不應內嵌舊的 HTTP 位址。
+4. 斷開裝置 VPN，重新載入 Pi 套件，應顯示連線說明；按「重新連線」可重試。
+5. 未連 VPN 的外部網路不可直接到達私有 Pi；公開 `/pi-web/` 應是 404。再核對公開 Tunnel 的所有 hostname/path 規則，沒有其他路由指向 Pi。
+6. 用不被 ACL 允許的裝置測試拒絕連線。確認 `funnel status`、對外防火牆與舊 HTTP 入口符合設定。
+
+**權限差異不能省略：** GCP 參考部署的 Pi 未另設登入，因此允許的 VPN 裝置可直接開 Pi，不必先登入 Cockpit。Cockpit Cookie 只保護外層。若要 VPN 成員也再登入 Pi，應另外啟用 Pi 自己的登入，並驗證跨來源 Cookie 與 iframe；這不是本套件自動提供的 SSO。
+
+## 模式一致性與舊設備遷移
+
+已安裝的選擇寫在 `/etc/woowtech-cockpit/pi-web-mode.json`。之後仍要明確傳 `--mode`；不能靠省略參數沿用或偷偷切換。與既有模式不同時拒絕。PWA 也檢查這份狀態；公開雙品牌的 `parallel-ingress/manage.py plan/install` 必須指定 `--pi-web-mode cloudflare`，VPN 主機不能追加該公開 Pi 入口。
+
+舊設備不會因這次 Git push 自動改動。首次導入新流程時：
+
+1. 記錄原服務、所有 Tunnel／VPN 轉送、Cockpit 套件與設定，建立自己的回復副本；安排維護時段。
+2. 先撤除舊模式的對外路由與轉送，再停止／停用不需要的舊 Pi gateway 或代理。這些動作由管理者針對自己的資源執行；安裝器不會自動刪除它們。
+3. 確認沒有仍在運行的 `woowtech-piweb-gateway.service`／`…-vpn.service`；VPN 目標也不能保留 public gateway 或未審查的 parallel ingress。
+4. 需要切換已記錄的模式時，在確認舊路徑已撤除並備份後，由管理者將 `pi-web-mode.json` 移到自己的遷移備份，保留回復資料；不要在活躍入口未處理時僅刪掉狀態檔來繞過檢查。
+5. 依所選流程先部署匹配的 PWA，再部署 Pi，完成兩組存取驗證後才算完成遷移。
+
+安裝器只知道本倉庫的標準服務與指定 PWA 設定，不能掃描整個 Cloudflare 帳號、所有自訂代理或證明 Tailnet 全域政策。它強制部署選擇並拒絕已知衝突，不能代替外部入口驗收。
+
+## 備份與回復
+
+`--apply` 先在 `/var/backups/woowtech-pi-web/<UTC timestamp>/` 保存本次覆寫的檔案內容與 `manifest.json`，標示哪些原本不存在。公開服務部署失敗時會回復本次檔案與該服務的啟用／執行狀態；VPN 套件安裝不自動啟動代理或 Serve。
+
+PWA、VPN Quadlet 啟停、Tailscale Serve 和 Cloudflare 路由是不同部署步驟，不包含在 Pi 檔案備份的自動回復範圍。回復時使用同一次遷移的 PWA／Pi／路由紀錄，不要只恢復 UI 卻保留另一模式的公開入口。Pi 對話與應用資料不在這份介面備份內，也不會被本安裝器刪除。
+
+## 驗證
+
+```bash
+python3 -m unittest tests.test_pi_deployment tests.test_pwa_brand tests.test_runtime_brand -v
 node --test pi-web-integration/tests/*.mjs
-sudo systemctl status woowtech-piweb-gateway.service woowtech-piweb-gateway-vpn.service
+bash -n pi-web-integration/install.sh pwa-gateway/install.sh
+python3 scripts/check_source.py
 ```
 
-不需要此功能時可停用相應 gateway，並個別移除防火牆規則；不會移除 Pi Web 服務或對話資料。
+單元／fixture 測試涵蓋模式必選、互斥、來源格式、VPN 模板、公開代理路由移除、狀態與雜湊不符、舊 gateway 衝突、寫檔回復、VPN 重試及公開登入閘道。離線測試不能取代真實 Tailnet、Cloudflare、Cockpit 登入與模型對話驗收。舊 [VALIDATION.md](VALIDATION.md) 是歷史實測紀錄，舊位置參數不是現行安裝方式。
 
-## Cockpit 主題同步
-
-從 Cockpit 嵌入開啟 Pi Web 時，入口會依 Cockpit 的淺色、深色或系統預設切換 Pi Web 的顯示與品牌藍；直接開啟 Pi Web 仍使用 Pi Web 自己的主題偏好。此同步不修改瀏覽器儲存的 `pi-theme`。入口只接受來自已設定 Cockpit origin 的主題訊息。Pi Web 升級後應重新驗證 HTML 注入、登入、對話、WebSocket 與主題切換。
-# Userspace VPN forwarding
-
-A userspace VPN can own its tailnet address without assigning that address to a
-Linux network interface. Use `PI_GATEWAY_VPN_USERSPACE=1` when installing with
-that VPN address as the third argument. The LAN address must still belong to a
-local interface. The VPN gateway binds **127.0.0.1**, while its accepted browser
-Host, Origin and embedded parent remain the exact configured VPN address and
-port. Configure the VPN's TCP forwarding separately to this loopback port;
-the installer does not change VPN identity, ACLs or existing forwards.
-
-For example, `sudo PI_GATEWAY_VPN_USERSPACE=1 ./install.sh LAN_IP 19094 VPN_IP`
-creates independent LAN and loopback listeners. Keep the VPN forwarding port
-the same as the gateway port. Ordinary kernel VPN deployments retain the
-existing interface-bound behavior. Cockpit session verification and Pi Web's
-independent password remain required in both modes.
-
-When an HTTP front proxy retains the original Cockpit browser port while moving
-Cockpit's backend to another loopback port, set `PI_GATEWAY_COCKPIT_PORT` to the
-backend and `PI_GATEWAY_COCKPIT_BROWSER_PORT` to the original browser port in all
-gateway services. This preserves the exact iframe parent and theme-message
-origin. Without this override, the browser port follows the backend port.
+本次來源與瀏覽器 fixture 驗證範圍：[VALIDATION-VPN.md](VALIDATION-VPN.md)。

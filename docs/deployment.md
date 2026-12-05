@@ -32,6 +32,17 @@ sudo python3 scripts/manage.py install --screenshots .local/screenshots
 
 `--root /path/to/staged-ubuntu` 必須放在子指令前，可對具 dpkg 狀態檔的離線根目錄做封裝驗證。套件安裝及服務啟用仍需在目標系統處理：排程備份的兩個單元會寫到該根目錄下，但不會執行任何 `systemctl`，安裝器會提示在目標系統執行 `systemctl daemon-reload` 與 `systemctl enable --now woowtech-cockpit-backup-schedule.timer`。
 
+## Pi Agent：先明確選 Cloudflare 或 VPN
+
+部署 Pi 入口前必須選一種方式，參閱 [完整 Pi 部署教學](../pi-web-integration/README.md)：
+
+- `pi-web-integration/install.sh --mode cloudflare --cockpit-origin …`：同網域 `/pi-web/`，Cockpit 工作階段與 Pi 獨立登入都要通過。
+- `pi-web-integration/install.sh --mode vpn --cockpit-origin … --vpn-origin …`：跨來源私有 HTTPS，裝置本身要連 VPN；Pi 是否另需登入依應用設定。
+- `pwa-gateway/install.sh --pi-web-mode cloudflare|vpn`：每次必選，需與 Pi 相同；VPN 版不公開 Pi 路由。
+- `parallel-ingress/manage.py plan/install --pi-web-mode cloudflare`：現有雙品牌公開入口只支援同源公開模式，不能在選 VPN 的主機追加它。
+
+`--plan`／省略 `--apply` 只看 Pi 配置，`--apply` 才安裝。模式衝突、缺少相符 PWA 安裝紀錄、未啟用 Pi 認證的公開部署會被拒絕。舊位置參數與省略模式不再接受。既有服務不因拉取新程式碼就被切換；按教學安排遷移與回復。
+
 ## 帳號與 rootless Podman
 
 Cockpit 使用系統帳號登入，管理員授權沿用 Cockpit／sudo／polkit 的原有流程。此專案沒有預設帳號、沒有內建密碼，亦不修改 PAM 或 root 登入限制。

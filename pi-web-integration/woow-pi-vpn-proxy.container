@@ -1,0 +1,17 @@
+[Unit]
+Description=Private Cockpit Pi VPN proxy (Tailscale Serve upstream only)
+After=network-online.target
+
+[Container]
+Image=docker.io/nginxinc/nginx-unprivileged:1.29.3-alpine
+ContainerName=woow-pi-vpn-proxy
+Network=host
+Volume=/etc/woowtech-cockpit/pi-web/vpn-nginx.conf:/etc/nginx/nginx.conf:ro
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

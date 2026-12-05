@@ -13,7 +13,7 @@ function run(command,args,env={}){return new Promise((ok,fail)=>{
 try{
  for(const brand of ['woowtech','apporo']){
   const output=join(temp,brand);
-  await run('python3',['pwa-gateway/render.py','--brand',brand,'--output',output]);
+  await run('python3',['pwa-gateway/render.py','--brand',brand,'--pi-web-mode','cloudflare','--output',output]);
   const manifest=JSON.parse(await readFile(join(output,'assets/manifest.webmanifest'),'utf8'));
   const server=createServer(async(req,res)=>{
    const path=new URL(req.url,'http://localhost').pathname;
