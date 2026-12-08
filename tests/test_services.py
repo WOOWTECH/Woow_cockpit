@@ -1,5 +1,6 @@
 """Service-manager contracts; every external command is intercepted."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -331,6 +332,92 @@ class ServiceManagerContract(unittest.TestCase):
                     manager.main(['inventory', 'system'])
                 self.assertFalse(self.commands('/usr/bin/podman'))
 
+
+
+class AppSettingsContract(unittest.TestCase):
+    """app-settings-*: the owner's own package answers; this helper only routes and checks shapes."""
+    setUp = ServiceManagerContract.setUp
+    replace = ServiceManagerContract.replace
+    outputs = ServiceManagerContract.outputs
+    commands = ServiceManagerContract.commands
+    APP = 'omnigent-server.service'
+
+    def prefix(self):
+        return ['/usr/sbin/runuser', '-u', 'alice', '--', '/usr/bin/env', 'XDG_RUNTIME_DIR=/run/user/1042',
+                'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1042/bus', 'HOME=/home/alice', '/bin/sh', '-c',
+                manager.SETTINGS_LAUNCHER, 'woowtech-app-settings', 'omnigent']
+
+    def main_with_stdin(self, argv, text):
+        with patch.object(manager.sys, 'stdin', io.StringIO(text)):
+            return manager.main(argv)
+
+    def test_get_and_show_password_run_the_owners_package_with_a_fixed_argv(self):
+        answer = {'ok': True, 'settings': {'admin_username': 'admin'}, 'admin': {'password': 'current'}}
+        self.outputs({'woowtech-app-settings': json.dumps(answer), '/usr/bin/logger': ''})
+        hostile = {'PATH': '/tmp/attacker', 'PYTHONPATH': '/tmp/python', 'HOME': '/root'}
+        with patch.dict(os.environ, hostile, clear=True):
+            self.assertEqual(manager.main(['app-settings-get', 'user:alice', self.APP]), answer)
+            manager.main(['app-settings-show-password', 'user:alice', self.APP])
+        calls = self.commands('woowtech-app-settings')
+        self.assertEqual(calls, [self.prefix() + ['get'], self.prefix() + ['show-password']])
+        for call in self.process.call_args_list:
+            if 'woowtech-app-settings' not in call.args[0]:
+                continue
+            self.assertEqual(set(call.kwargs['env']), {'PATH', 'LANG', 'LC_ALL', 'SYSTEMD_COLORS', 'SYSTEMD_PAGER'})
+            self.assertIsNone(call.kwargs['input'])
+            self.assertGreater(call.kwargs['timeout'], 0)
+        audits = self.commands('/usr/bin/logger')
+        self.assertEqual(len(audits), 1)  # get is not audited; show-password is
+        self.assertIn('action=settings-show-password', audits[0][-1])
+
+    def test_apply_passes_changes_on_stdin_only_and_audits_field_names(self):
+        self.outputs({'woowtech-app-settings': '{"ok": true, "started": true, "id": "x"}', '/usr/bin/logger': ''})
+        request = {'admin_password': 'Secret-Value-1', 'base_url': 'https://omni.example.com'}
+        self.assertTrue(self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps(request))['started'])
+        call = next(c for c in self.process.call_args_list if 'woowtech-app-settings' in c.args[0])
+        self.assertEqual(call.args[0], self.prefix() + ['apply'])
+        self.assertEqual(json.loads(call.kwargs['input']), request)
+        for every in self.process.call_args_list:
+            self.assertFalse(any('Secret-Value-1' in arg for arg in every.args[0]), every.args[0])
+        audit = self.commands('/usr/bin/logger')[0][-1]
+        self.assertIn('action=settings-apply[admin_password,base_url]', audit)
+        self.assertIn('result=started', audit)
+        # {} runs a failed apply again; the package decides whether there is one
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{}')
+        last = [c for c in self.process.call_args_list if 'woowtech-app-settings' in c.args[0]][-1]
+        self.assertEqual(json.loads(last.kwargs['input']), {})
+        self.assertIn('action=settings-apply[again]', self.commands('/usr/bin/logger')[-1][-1])
+
+    def test_unknown_apps_system_scope_and_bad_payloads_fail_before_any_command(self):
+        self.outputs({})
+        for argv in (['app-settings-get', 'user:alice', 'n8n.service'], ['app-settings-get', 'system', self.APP],
+                     ['app-settings-get', 'user:alice'], ['app-settings-delete', 'user:alice', self.APP]):
+            with self.subTest(argv=argv), self.assertRaises(manager.ServiceError):
+                manager.main(argv)
+        bad = ('not json', '[]', '{"admin_password": 5}', '{"unknown": "x"}', '{"features": "a\\u0000b"}',
+               json.dumps({'admin_password': 'x' * 1025}), json.dumps({'base_url': 'x' * (64 * 1024)}))
+        for text in bad:
+            with self.subTest(text=text[:30]), self.assertRaises(manager.ServiceError):
+                self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
+        self.process.assert_not_called()
+
+    def test_refusals_old_packages_garbage_and_timeouts(self):
+        refusal = {'ok': False, 'code': 'password-too-short', 'field': 'admin_password', 'error': 'too short'}
+        self.outputs({'woowtech-app-settings': json.dumps(refusal), '/usr/bin/logger': ''})
+        got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"admin_password": "short"}')
+        self.assertEqual(got, {'ok': False, 'code': 'password-too-short', 'field': 'admin_password',
+                               'message': 'too short'})
+        self.assertNotIn('error', got)  # the page explains a refusal; it is not a helper failure
+        self.assertIn('result=refused:password-too-short', self.commands('/usr/bin/logger')[0][-1])
+        for reply, message in ((subprocess.CompletedProcess([], 3, '', ''), '沒有設定功能'),
+                               (subprocess.CompletedProcess([], 0, 'garbage', ''), '沒有回傳'),
+                               (subprocess.CompletedProcess([], 1, '{"settings": 1}', ''), '沒有回傳'),
+                               (subprocess.TimeoutExpired(['x'], 1), '逾時')):
+            with self.subTest(message=message):
+                self.outputs({'woowtech-app-settings': reply})
+                with self.assertRaises(manager.ServiceError) as caught:
+                    manager.main(['app-settings-get', 'user:alice', self.APP])
+                self.assertIn(message, str(caught.exception))
 
 
 class ApplicationLinksContract(unittest.TestCase):

@@ -16,6 +16,16 @@ from urllib.parse import urlsplit
 CONFIG = Path('/etc/woowtech-cockpit/services.json')
 LOCK_DIR = Path('/run/woowtech-cockpit-services')
 APP_LINKS = Path('/var/lib/woowtech-cockpit/app-links.json')
+# Apps whose own package provides a settings contract (scripts/settings.py get|apply|show-password, one JSON object
+# on stdout), keyed by the app's main service: the Podman package records its checkout in
+# ~/.config/<package>/package-dir. Runs as the scope owner, never as root.
+APP_SETTINGS = {'omnigent-server.service': 'omnigent'}
+SETTINGS_FIELDS = {'admin_username': 128, 'admin_password': 1024, 'base_url': 2048, 'mcp_public_base_url': 2048,
+                   'features': 1024}
+SETTINGS_LAUNCHER = ('set -u; f="$HOME/.config/$1/package-dir"; [ -f "$f" ] || exit 3; IFS= read -r p <"$f" || exit 3; '
+                     'case $p in /*) ;; *) exit 3 ;; esac; [ -f "$p/scripts/settings.py" ] || exit 3; shift; '
+                     'exec /usr/bin/python3 -I "$p/scripts/settings.py" "$@"')
+SETTINGS_TIMEOUT = {'get': 120, 'apply': 90, 'show-password': 120}
 APP_ID = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,239}\Z')
 UNIT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@\\-]{0,239}\.service\Z')
 OWNER = re.compile(r'[a-z_][a-z0-9_-]{0,31}\$?\Z')
@@ -81,12 +91,13 @@ class Scope:
         else:
             raise ServiceError('此服務範圍未設定為可管理。')
 
-    def command(self, program, *args):
+    def command(self, program, *args, home=False):
         command = [program, *args]
         if self.user:
             command = ['/usr/sbin/runuser', '-u', self.owner, '--', '/usr/bin/env',
                        f'XDG_RUNTIME_DIR=/run/user/{self.user.pw_uid}',
-                       f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{self.user.pw_uid}/bus', *command]
+                       f'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{self.user.pw_uid}/bus',
+                       *([f'HOME={self.user.pw_dir}'] if home else []), *command]
         return command
 
     def systemctl(self, *args):
@@ -306,6 +317,59 @@ def app_links(scope, app_id, values=None):
         return {'internal': validate_app_link(value.get('internal', '')), 'external': validate_app_link(value.get('external', ''), True)}
 
 
+def settings_payload(raw):
+    """The changes the page sends, checked for shape and size only; the package checks the values.
+    An empty object asks the package to run a failed apply again."""
+    if len(raw) > 64 * 1024:
+        raise ServiceError('設定內容過大。')
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ServiceError('設定內容格式不正確。') from None
+    if not isinstance(data, dict) or set(data) - set(SETTINGS_FIELDS):
+        raise ServiceError('設定內容格式不正確。')
+    for key, value in data.items():
+        if not isinstance(value, str) or len(value) > SETTINGS_FIELDS[key] or '\x00' in value:
+            raise ServiceError('設定內容格式不正確。')
+    return json.dumps(data, ensure_ascii=False)
+
+
+def app_settings(scope, app_id, verb, raw=None):
+    package = APP_SETTINGS.get(app_id)
+    if package is None:
+        raise ServiceError('此應用沒有可在這裡調整的設定。')
+    if verb not in SETTINGS_TIMEOUT:
+        raise ServiceError('不支援此設定操作。')
+    if not scope.user:
+        raise ServiceError('應用設定只支援使用者帳號安裝的 Podman 套件。')
+    payload = settings_payload(raw if raw is not None else '') if verb == 'apply' else None
+    fields = (','.join(sorted(json.loads(payload))) or 'again') if payload else ''
+    command = scope.command('/bin/sh', '-c', SETTINGS_LAUNCHER, 'woowtech-app-settings', package, verb, home=True)
+    try:
+        result = subprocess.run(command, input=payload, capture_output=True, text=True, env=ENV,
+                                timeout=SETTINGS_TIMEOUT[verb], errors='replace')
+    except subprocess.TimeoutExpired:
+        raise ServiceError('設定操作逾時，結果尚未確認；請重新整理後確認。') from None
+    except OSError as error:
+        raise ServiceError(f'無法執行管理工具：{error.strerror}') from None
+    if result.returncode == 3:
+        raise ServiceError('這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。')
+    try:
+        data = json.loads(result.stdout.strip().splitlines()[-1]) if len(result.stdout) <= 256 * 1024 else None
+    except (IndexError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get('ok'), bool):
+        raise ServiceError('應用套件沒有回傳可讀取的設定結果。')
+    if verb != 'get':
+        outcome = 'started' if data['ok'] else 'refused:' + str(data.get('code', 'unknown'))[:40]
+        audit(scope, app_id, f'settings-{verb}' + (f'[{fields}]' if fields else ''), outcome)
+    if not data['ok']:
+        # A refusal of the package is an answer, not a failure of this helper: the page explains it.
+        return {'ok': False, 'code': str(data.get('code', ''))[:64], 'field': str(data.get('field', ''))[:64],
+                'message': str(data.get('error', ''))[:1500]}
+    return data
+
+
 def main(argv):
     if os.geteuid() != 0:
         raise ServiceError('請先在 Cockpit 右上角開啟管理員存取權限。')
@@ -320,6 +384,10 @@ def main(argv):
         return app_links(scope, argv[2])
     if command == 'app-links-set' and len(argv) == 5:
         return app_links(scope, argv[2], argv[3:])
+    if command in ('app-settings-get', 'app-settings-show-password') and len(argv) == 3:
+        return app_settings(scope, argv[2], command.removeprefix('app-settings-'))
+    if command == 'app-settings-apply' and len(argv) == 3:
+        return app_settings(scope, argv[2], 'apply', sys.stdin.read(64 * 1024 + 1))
     if command == 'inventory' and len(argv) == 2:
         return inventory(scope)
     if command == 'details' and len(argv) == 3:
