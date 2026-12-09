@@ -48,6 +48,12 @@ window.woowAppSettings = (() => {
   // The app and the account it belongs to (stacks.js), in the heading, every confirmation and every result.
   const who = app => window.woowStacks?.who?.(app) || `「${app?.name ?? 'Omnigent'}」`;
   const owner = app => window.woowStacks?.owner?.(app) || '';
+  // Values from the package in a dialog: one line, cut (stacks.js); every dialog ends with the app and its account.
+  const line = (text, max = 200) => window.woowStacks.oneLine(text, max);
+  const target = app => `\n\n對象：${who(app)}`;
+  // Longer than the helper can take (app-settings.js TIMEOUT): a free place (10 s), the call's deadline (get and
+  // show-password 120 s, apply 90 s; protocol 1 makes no fresh get), stopping it (at most 35 s) and the audit line.
+  const TIMEOUT = { get: 190000, apply: 160000 };
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
   function button(text, cls, fn) { const b = el('button', text, cls); b.type = 'button'; b.addEventListener('click', fn); return b; }
@@ -69,7 +75,7 @@ window.woowAppSettings = (() => {
     return new Promise((resolve, reject) => {
       let out = '', done = false;
       const proc = window.cockpit.spawn([helper, ...args], { superuser: 'require', err: 'message' });
-      const timer = setTimeout(() => { if (done) return; done = true; proc.close?.('timeout'); reject(Error('操作逾時，請重新讀取設定確認狀態。')); }, timeout);
+      const timer = setTimeout(() => { if (done) return; done = true; proc.close?.('timeout'); reject(Object.assign(Error('操作逾時，請重新讀取設定確認狀態。'), { unconfirmed: true })); }, timeout);
       proc.stream(chunk => { out += chunk; });
       if (input !== undefined) proc.input(input);
       proc.then(rest => {
@@ -82,7 +88,7 @@ window.woowAppSettings = (() => {
       });
     });
   }
-  const get = app => run(['app-settings-get', app.scope, app.main.id], undefined, 130000);
+  const get = app => run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get);
 
   async function load(app, ctx) {
     const s = stateOf(app);
@@ -130,14 +136,14 @@ window.woowAppSettings = (() => {
   }
 
   function summary(app, s, request) {
-    const show = v => v || '（空白）', lines = [];
+    const show = v => line(v) || '（空白）', lines = [];
     for (const [name, label] of FIELDS) {
       if (!(name in request)) continue;
       lines.push(name === 'admin_password' ? `・${label}：設定新密碼（這個帳號原本的登入會全部失效）` : `・${label}：${show(s.data.settings[name])} → ${show(request[name])}`);
     }
-    if ('admin_username' in request) lines.push(`　帳號「${request.admin_username}」若不存在，會以${'admin_password' in request ? '新密碼' : '這裡保存的密碼（套用後可按「顯示目前密碼」查看）'}建立為管理員；原本的管理員帳號不受影響。`);
+    if ('admin_username' in request) lines.push(`　帳號「${line(request.admin_username, 80)}」若不存在，會以${'admin_password' in request ? '新密碼' : '這裡保存的密碼（套用後可按「顯示目前密碼」查看）'}建立為管理員；原本的管理員帳號不受影響。`);
     const restart = ENV_FIELDS.some(n => n in request);
-    return `確定要套用${who(app)}的設定？\n\n${lines.join('\n')}\n\n套用會在背景執行安裝程式${restart ? '，並重新啟動 Omnigent 伺服器（約一分鐘無法使用）' : '，不需要重新啟動服務'}。`;
+    return `確定要套用${who(app)}的設定？\n\n${lines.join('\n')}\n\n套用會在背景執行安裝程式${restart ? '，並重新啟動 Omnigent 伺服器（約一分鐘無法使用）' : '，不需要重新啟動服務'}。${target(app)}`;
   }
 
   async function start(app, ctx, request, question) {
@@ -145,13 +151,21 @@ window.woowAppSettings = (() => {
     if (!window.confirm(question)) return;
     s.applying = true; s.revealed = ''; s.notice = ''; s.invalid = ''; paint(app, ctx);
     try {
-      const result = await run(['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), 100000);
-      if (!result.ok) { s.applying = false; s.invalid = result.field || ''; s.notice = REFUSALS[result.code] || result.message || '設定沒有套用。'; paint(app, ctx); return; }
+      const result = await run(['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), TIMEOUT.apply);
+      if (!result.ok) {
+        s.applying = false; s.invalid = result.field || ''; s.notice = REFUSALS[result.code] || result.message || '設定沒有套用。';
+        if (result.code === 'unconfirmed') { s.notice = `${who(app)}：${s.notice}`; await load(app, ctx); return; }  // stopped at its deadline
+        paint(app, ctx); return;
+      }
       delete s.draft.admin_password;
       s.data = { ...s.data, apply: { state: 'queued', changes: result.changes || [] } };
       paint(app, ctx);
       schedule(app, ctx);
-    } catch (e) { s.applying = false; s.notice = `${who(app)}的設定沒有套用：${e.message}`; paint(app, ctx); }
+    } catch (e) {
+      s.applying = false;
+      if (e.unconfirmed) { s.notice = `${who(app)}：結果未確認：頁面等了太久沒有收到回覆，套用可能已經完成、還在進行或已被中止；已重新讀取設定，請確認目前的值與上次套用的狀態。`; await load(app, ctx); return; }
+      s.notice = `${who(app)}的設定沒有套用：${e.message}`; paint(app, ctx);
+    }
   }
 
   function save(app, ctx) {
@@ -173,7 +187,7 @@ window.woowAppSettings = (() => {
   async function reveal(app, ctx) {
     const s = stateOf(app);
     try {
-      const result = await run(['app-settings-show-password', app.scope, app.main.id], undefined, 130000);
+      const result = await run(['app-settings-show-password', app.scope, app.main.id], undefined, TIMEOUT.get);
       if (!result.ok) throw Error(REFUSALS[result.code] || result.message || '無法顯示密碼。');
       s.revealed = result.admin_password || '';
       clearTimeout(s.revealTimer);
@@ -183,7 +197,7 @@ window.woowAppSettings = (() => {
   }
 
   function passwordNote(app, ctx, s, busy) {
-    const a = s.data.admin || {}, name = a.username || s.data.settings.admin_username, box = el('div', undefined, 'hint');
+    const a = s.data.admin || {}, name = line(a.username || s.data.settings.admin_username, 80), box = el('div', undefined, 'hint');
     box.id = 'omnigent-password-state';
     if (!a.ok) { box.append(el('p', a.code === 'not-running' ? 'Omnigent 沒有在執行，暫時無法確認密碼狀態。' : `暫時無法確認密碼狀態：${a.error || a.code || '未知原因'}`)); return box; }
     box.append(el('p', {
@@ -194,7 +208,7 @@ window.woowAppSettings = (() => {
     }[a.password] || '暫時無法確認密碼狀態。'));
     if (['pending', 'missing'].includes(a.password)) {
       const b = button(a.password === 'missing' ? '建立這個管理員帳號' : '把保存的密碼套用到帳號', 'action', () => again(app, ctx,
-        a.password === 'missing' ? `確定要以這裡保存的密碼在${who(app)}建立管理員帳號「${name}」？` : `確定要把這裡保存的密碼設給${who(app)}的「${name}」？這個帳號原本的登入會全部失效。`));
+        (a.password === 'missing' ? `確定要以這裡保存的密碼在${who(app)}建立管理員帳號「${name}」？` : `確定要把這裡保存的密碼設給${who(app)}的「${name}」？這個帳號原本的登入會全部失效。`) + target(app)));
       b.disabled = busy; box.append(b);
     }
     return box;
@@ -219,7 +233,7 @@ window.woowAppSettings = (() => {
         : `上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}失敗：${a.code === 'timeout' ? '安裝程式沒有在時間內完成' : a.code === 'start-failed' ? '無法啟動背景套用' : '安裝程式停止了'}。`), 'bad'));
       if (a.admin?.ok && ACTIONS[a.admin.action]) box.append(el('p', '管理員帳號的部分已完成：' + ACTIONS[a.admin.action](a.admin.username || s.data.settings.admin_username), 'muted'));
       if (a.log_tail?.length) { const d = el('details'); d.append(el('summary', '查看安裝紀錄'), el('pre', a.log_tail.join('\n'))); box.append(d); }
-      const b = button('重新套用', 'action', () => again(app, ctx, `確定要重新套用${who(app)}上次沒有完成的設定？`));
+      const b = button('重新套用', 'action', () => again(app, ctx, `確定要重新套用${who(app)}上次沒有完成的設定？${target(app)}`));
       b.disabled = busy; box.append(b);
     }
     return box;

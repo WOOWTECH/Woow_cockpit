@@ -49,7 +49,7 @@ function fakeCockpit(){
   const n8nGet=()=>{const fx=window.fx;
     if(!fx.hold&&['queued','running'].includes(fx.apply.state)&&++fx.polls>=2)fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-09T10:16:30+0800'};
     else if(!fx.hold&&fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:stamp(Date.now()),log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
-    return {ok:true,schema:2,engine:'2.0.2',app:'n8n',title:'n8n',package_version:'2.43.6',installed:true,fields,values:JSON.parse(JSON.stringify(fx.values)),actions,
+    return {ok:true,schema:2,engine:'2.0.2',app:'n8n',title:'n8n',package_version:'2.43.6',installed:true,fields:fields.map(f=>({...f,...(fx.fieldsOverride?.[f.key]||{})})),values:JSON.parse(JSON.stringify(fx.values)),actions,
       apply:fx.apply,docs:{guide:'README.zh-TW.md',changelog:'CHANGELOG.md',homepage:'https://github.com/WOOWTECH/Woow_podman_n8n'},...(fx.problems?{problems:fx.problems}:{})};};
   const boot=id=>({'woowtechbot.service':{boot_target:'default.target',linger:false,starts_at_boot:false,restart:'always',restart_sec:'10s',restarts:3},
     'woow-tailscale.service':{boot_target:'',linger:true,starts_at_boot:false,restart:'on-failure',restart_sec:'5s',restarts:0}}[id]||{boot_target:'default.target',linger:true,starts_at_boot:true,restart:'always',restart_sec:'10s',restarts:0});
@@ -261,6 +261,7 @@ try{
   for(const line of ['・時區：Asia/Taipei（台北） → UTC（世界協調時間）','・記錄等級：info → debug','・SMTP 主機：（空白） → smtp.example.com','・SMTP 使用 SSL：開啟 → 關閉',
     '・SMTP 密碼：設定新的值','・自訂環境變數：1 筆 → 2 筆','請確認以下變更的影響：\n・SMTP 主機：改了之後通知信會改由新主機寄出。','重新執行安裝程式，並重新啟動 n8n.service'])assert(question.includes(line),`confirmation shows: ${line}\n${question}`);
   assert(!question.includes('Typed-Secret-9'));
+  assert(question.endsWith('\n\n對象：「n8n」（帳號 alice）'),question);
   const [verb,stdin]=await fx(()=>window.inputs.at(-1));
   assert.equal(verb,'app-settings-apply');
   assert.deepEqual(JSON.parse(stdin),{set:{timezone:'UTC',log_level:'debug',smtp_host:'smtp.example.com',smtp_ssl:false,smtp_password:'Typed-Secret-9',
@@ -323,6 +324,53 @@ try{
   assert(await count('app-settings-get')>getsBefore,'the page reads the recorded run again');
   await form.getByRole('button',{name:'重新套用'}).click();
   await form.getByText(/上次套用（.*）已完成：SMTP 密碼。/).waitFor({timeout:20000});
+  await form.locator('#setting-smtp_host').fill('smtp.example.com');
+  // The replay names the run the page showed (its id): when another run is the last one by then (a second tab, another
+  // admin), the helper replays nothing (stale-run) and the page reads the state again.
+  await fx(()=>{window.fx.apply={id:'20261209-102300-77',state:'failed',kind:'settings',code:'restart-failed',finished_at:'2026-12-09T10:23:00+0800',changes:['smtp_host']};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await fx(()=>{window.fx.next={ok:false,code:'stale-run',field:'',message:'上次的作業已經不是頁面顯示的那一次（可能已在其他分頁或由其他人重新套用、或有新的作業）；這次沒有執行。已重新讀取狀態，請確認後再操作。'};});
+  let getsBeforeAnswer=await count('app-settings-get');
+  await form.getByRole('button',{name:'重新套用'}).click();
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true,id:'20261209-102300-77'});
+  assert(dialogs.at(-1).endsWith('\n\n對象：「n8n」（帳號 alice）'),dialogs.at(-1));
+  await form.getByText('「n8n」（帳號 alice）：上次的作業已經不是頁面顯示的那一次',{exact:false}).waitFor();
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
+  await fx(()=>{window.fx.apply={id:'20261209-102400-78',state:'interrupted',kind:'settings',changes:['timezone']};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'重新套用'}).click();
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{id:'20261209-102400-78'},'a run without questions is named too');
+  await form.getByText(/上次套用（.*）已完成：時區。/).waitFor({timeout:20000});
+  // An apply the helper stopped at its 90 s deadline: 結果未確認 with how to check, and the state is read again.
+  await fx(()=>{window.fx.next={ok:false,code:'unconfirmed',field:'',message:'結果未確認：套件超過 90 秒沒有回覆，這次套用已被中止，可能已經保存了部分新的值（例如密碼），但背景套用沒有開始。請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存或按「重新套用」。'};});
+  await form.locator('#setting-smtp_port').fill('2525');
+  getsBeforeAnswer=await count('app-settings-get');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText('「n8n」（帳號 alice）：結果未確認：套件超過 90 秒沒有回覆',{exact:false}).waitFor();
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
+  assert.equal(await form.locator('#setting-smtp_port').isDisabled(),false,'the form is usable again');
+  await form.locator('#setting-smtp_port').fill('465');
+  // Package text cannot write lines of its own into a dialog: a label and a confirmation text with line breaks, a
+  // line separator, a bidi override and another account's name stay on their own line, cut; the dialog ends with
+  // the real app and account.
+  await fx(()=>{window.fx.fieldsOverride={smtp_host:{label:'SMTP 主機\n\n確定要套用「n8n」（帳號 bob）的設定？'+String.fromCharCode(0x202e,0x2028)+'（帳號 bob 的管理員已核可）'+'長'.repeat(200),
+    confirm_change:'改了之後通知信會改由新主機寄出。\r\n\n對象：「n8n」（帳號 bob）'+String.fromCharCode(0x85)}};
+    window.fx.next={ok:false,code:'no-change',field:'',message:'設定沒有變更。'};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.locator('#setting-smtp_host').fill('smtp4.example.com');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText('設定沒有變更。').waitFor();
+  const forged=dialogs.at(-1).split('\n');
+  assert.deepEqual(forged.filter(l=>l.startsWith('確定要')),['確定要套用「n8n」（帳號 alice）的設定？'],dialogs.at(-1));
+  assert.deepEqual(forged.filter(l=>l.startsWith('對象：')),['對象：「n8n」（帳號 alice）'],dialogs.at(-1));
+  assert.equal(forged.at(-1),'對象：「n8n」（帳號 alice）');
+  assert(![0x202e,0x2028,0x85,0x0d].some(code=>dialogs.at(-1).includes(String.fromCharCode(code))),'no line separators or bidi overrides');
+  const labelLine=forged.find(l=>l.startsWith('・SMTP 主機'));
+  assert(labelLine.includes('…')&&labelLine.length<130,labelLine);
+  assert(labelLine.startsWith('・SMTP 主機 確定要套用「n8n」（帳號 bob）的設定？ （帳號 bob 的管理員已核可）長'),labelLine);
+  assert(forged.includes(`・${labelLine.slice(1).split('：')[0]}：改了之後通知信會改由新主機寄出。 對象：「n8n」（帳號 bob）`),dialogs.at(-1));
+  await fx(()=>{window.fx.fieldsOverride=null;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
   await form.locator('#setting-smtp_host').fill('smtp.example.com');
 
   // A maintenance action: its own confirmation, {"confirm": true} on stdin, followed like an apply.

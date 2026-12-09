@@ -46,5 +46,15 @@ window.woowStacks = (() => {
   }
   function owner(app) { const name = account(app); return name ? `帳號 ${name}` : '本機系統'; }
   function who(app) { return `「${app?.name ?? ''}」（${owner(app)}）`; }
-  return { members, plan, account, owner, who };
+  // Text that comes from a package or a unit (labels, values, confirmation texts, unit descriptions), for a dialog or
+  // any one-line place: line breaks and other control characters become spaces and format characters (bidi
+  // overrides, zero-width) are dropped, so it cannot start a line or a section of its own or reorder what follows;
+  // long text is cut. The app and its account (who()) are always written by the page itself, around such text.
+  function oneLine(value, max = 200) {
+    const text = String(value ?? '').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').replace(/[\p{Cf}\p{Cs}]/gu, '')
+      .replace(/\s+/g, ' ').trim();
+    const chars = Array.from(text);
+    return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
+  }
+  return { members, plan, account, owner, who, oneLine };
 })();

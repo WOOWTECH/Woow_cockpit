@@ -17,7 +17,11 @@ window.woowPackageSettings = (() => {
   // host's timestamps. The engine's apply_timeout ends every job, so the page never gives up.
   // [followed for less than (ms), poll interval (ms)]
   const POLL_STEPS = [[60000, 5000], [300000, 10000], [900000, 15000], [Infinity, 30000]];
-  const TIMEOUT = { get: 130000, apply: 230000, action: 230000, doc: 70000 };
+  // Longer than the helper can take, so that the helper always answers first: waiting for a free place (10 s), the
+  // call's own deadline (get 120 s, apply and action 90 s, doc 60 s) and stopping it (at most 35 s when systemd is
+  // slow); apply and action make a fresh get first and write an audit line. A page that stops waiting closes the
+  // channel, which ends the helper and stops the call.
+  const TIMEOUT = { get: 180000, apply: 330000, action: 330000, doc: 120000 };
   const APPLY = {
     runtime: '儲存後重新啟動服務生效（已停止的應用不會被啟動，下次啟動時生效）',
     install: '套用時會重新執行安裝程式並重新啟動服務',
@@ -45,6 +49,12 @@ window.woowPackageSettings = (() => {
   // confirmation and result.
   const who = app => window.woowStacks?.who?.(app) || `「${app?.name ?? ''}」`;
   const owner = app => window.woowStacks?.owner?.(app) || '';
+  // Package text in a dialog or status line: one line, cut to `max` (stacks.js). Every dialog ends with the app and
+  // its account, written by the page: package text in between cannot pass for another account or another question.
+  const line = (text, max = 200) => window.woowStacks.oneLine(text, max);
+  const target = app => `\n\n對象：${who(app)}`;
+  // The helper stopped an apply or action at its deadline, or the page stopped waiting: what happened is not known.
+  const UNCONFIRMED = '結果未確認：頁面等了太久沒有收到回覆，套用可能已經完成、還在進行或已被中止。請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存。';
   const states = new Map();
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
@@ -85,7 +95,7 @@ window.woowPackageSettings = (() => {
     return new Promise((resolve, reject) => {
       let out = '', done = false;
       const proc = window.cockpit.spawn([helper, ...args], { superuser: 'require', err: 'message' });
-      const timer = setTimeout(() => { if (done) return; done = true; proc.close?.('timeout'); reject(Error('操作逾時，請重新讀取確認狀態。')); }, timeout);
+      const timer = setTimeout(() => { if (done) return; done = true; proc.close?.('timeout'); reject(Object.assign(Error('操作逾時，請重新讀取確認狀態。'), { unconfirmed: true })); }, timeout);
       proc.stream(chunk => { out += chunk; });
       if (input !== undefined) proc.input(input);
       proc.then(rest => {
@@ -140,8 +150,8 @@ window.woowPackageSettings = (() => {
 
   // ---- the form -------------------------------------------------------------------------------------------------
   const fieldsOf = s => (Array.isArray(s.data?.fields) ? s.data.fields : []).filter(f => f && typeof f.key === 'string');
-  const labelOf = (s, name) => fieldsOf(s).find(f => f.key === name)?.label || name;
-  const actionLabel = (s, id) => (Array.isArray(s.data?.actions) ? s.data.actions : []).find(a => a?.id === id)?.label || id;
+  const labelOf = (s, name) => line(fieldsOf(s).find(f => f.key === name)?.label || name, 80);
+  const actionLabel = (s, id) => line((Array.isArray(s.data?.actions) ? s.data.actions : []).find(a => a?.id === id)?.label || id, 80);
 
   function shown(field, value) {
     if (field.type === 'boolean') return value === true ? '開啟' : value === false ? '關閉' : String(value ?? '');
@@ -213,15 +223,16 @@ window.woowPackageSettings = (() => {
   function summary(s, request) {
     const values = s.data.values || {}, lines = [], notes = [];
     for (const f of fieldsOf(s)) {
-      const label = f.label || f.key;
+      const label = line(f.label || f.key, 80);
       if (request.clear.includes(f.key)) lines.push(`・${label}：清除已設定的值`);
       else if (!(f.key in request.set)) continue;
       else if (f.type === 'password') lines.push(`・${label}：設定新的值`);
-      else lines.push(`・${label}：${shown(f, values[f.key])} → ${shown(f, request.set[f.key])}`);
-      if (f.confirm_change) notes.push(`・${label}：${f.confirm_change}`);
+      else lines.push(`・${label}：${line(shown(f, values[f.key]))} → ${line(shown(f, request.set[f.key]))}`);
+      if (f.confirm_change) notes.push(`・${label}：${line(f.confirm_change, 500)}`);
     }
     const changed = fieldsOf(s).filter(f => f.key in request.set || request.clear.includes(f.key));
-    const restart = [...new Set(changed.filter(f => f.apply === 'runtime').flatMap(f => Array.isArray(f.restart) ? f.restart : []))];
+    const restart = [...new Set(changed.filter(f => f.apply === 'runtime').flatMap(f => Array.isArray(f.restart) ? f.restart : []))]
+      .map(unit => line(unit, 80));
     const install = changed.some(f => f.apply === 'install');
     let effect;
     if (s.data.installed === false) effect = '套件還沒有完成第一次安裝：這些值會先保存，安裝時使用。';
@@ -230,7 +241,7 @@ window.woowPackageSettings = (() => {
     else if (restart.length && stopped(s.app)) effect = '應用目前已停止，套用後不會被啟動；新的值在下次啟動時生效。';
     else if (restart.length) effect = `套用會在背景重新啟動 ${restart.join('、')}；期間應用可能暫時無法使用。`;
     else effect = '套用會在背景執行。';
-    return `確定要套用${who(s.app)}的設定？\n\n${lines.join('\n')}${notes.length ? `\n\n請確認以下變更的影響：\n${notes.join('\n')}` : ''}\n\n${effect}`;
+    return `確定要套用${who(s.app)}的設定？\n\n${lines.join('\n')}${notes.length ? `\n\n請確認以下變更的影響：\n${notes.join('\n')}` : ''}\n\n${effect}${target(s.app)}`;
   }
 
   // Follows a background apply or action until it ends, with the form locked; stops when the page is left and starts
@@ -285,14 +296,23 @@ window.woowPackageSettings = (() => {
       if (!result.ok) {
         s.applying = false;
         refuse(s, result.field, result.message || (args ? '維護動作沒有執行。' : '設定沒有套用。'));
-        // partial: part of it was stored and recorded for 重新套用; confirm-required: the questions may have changed.
-        if (['partial', 'confirm-required'].includes(result.code)) await load(app, true);
+        // partial: part of it was stored and recorded for 重新套用; confirm-required: the questions may have changed;
+        // stale-run: the run shown is no longer the last one; unconfirmed: the helper stopped the call at its deadline.
+        if (['unconfirmed', 'stale-run'].includes(result.code)) s.notice = `${who(app)}：${result.message}`;
+        if (['partial', 'confirm-required', 'stale-run', 'unconfirmed'].includes(result.code)) await load(app, true);
         paint(app); return;
       }
       const action = args ? args[3] : result.action;  // {} runs the last failed apply or action again
       await started(app, result, action ? { state: 'queued', kind: 'action', action, changes: [] }
         : { state: 'queued', kind: 'settings', changes: result.changes || [] });
-    } catch (e) { s.applying = false; s.notice = `${who(app)}${args ? '的維護動作沒有執行：' : '的設定沒有套用：'}${e.message}`; paint(app); }
+    } catch (e) {
+      s.applying = false;
+      if (e.unconfirmed) {
+        s.notice = `${who(app)}：${UNCONFIRMED}`;
+        await load(app, true);
+      } else s.notice = `${who(app)}${args ? '的維護動作沒有執行：' : '的設定沒有套用：'}${e.message}`;
+      paint(app);
+    }
   }
 
   // A refusal (the page's own check or the package's) is shown under its field next to the field's description, and
@@ -317,7 +337,8 @@ window.woowPackageSettings = (() => {
   function runAction(app, action) {
     const s = stateOf(app);
     if (s.applying || running(s)) return;
-    const question = action.confirm ? `${who(app)}：「${action.label}」\n\n${action.confirm}` : `確定要對${who(app)}執行「${action.label}」？`;
+    const label = line(action.label || action.id, 80);
+    const question = (action.confirm ? `${who(app)}：「${label}」\n\n${line(action.confirm, 500)}` : `確定要對${who(app)}執行「${label}」？`) + target(app);
     submit(app, action.confirm ? { confirm: true } : {}, question, ['app-settings-action', app.scope, app.main.id, action.id]);
   }
 
@@ -512,14 +533,18 @@ window.woowPackageSettings = (() => {
       if (a.error) box.append(el('p', String(a.error), 'apply-error'));
       if (tail.length) box.append(el('p', '最後的紀錄：', 'muted'), el('pre', tail.slice(-40).join('\n'), 'log-tail'));
       // The run's questions are asked again (the package refuses a replay without them): the confirm_change of the
-      // fields it changes, or the action's confirm; answered, the replay sends {"confirm": true}.
+      // fields it changes, or the action's confirm; answered, the replay sends {"confirm": true}. The replay names
+      // the run shown here (its id): if another run is the last one by then (a second tab, another admin), the
+      // helper replays nothing and the page reads the state again.
       const action = isAction ? (Array.isArray(s.data.actions) ? s.data.actions : []).find(item => item?.id === a.action) : null;
-      const questions = isAction ? (action?.confirm ? [action.confirm] : [])
+      const questions = isAction ? (action?.confirm ? [line(action.confirm, 500)] : [])
         : (Array.isArray(a.changes) ? a.changes : []).map(name => fieldsOf(s).find(f => f.key === name))
-          .filter(f => f?.confirm_change).map(f => `・${f.label || f.key}：${f.confirm_change}`);
+          .filter(f => f?.confirm_change).map(f => `・${line(f.label || f.key, 80)}：${line(f.confirm_change, 500)}`);
       const question = (isAction ? `確定要對${who(app)}再執行一次${what}？` : `確定要重新套用${who(app)}上次沒有完成的${what}？`)
-        + (questions.length ? `\n\n請再次確認：\n${questions.join('\n')}` : '');
-      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => submit(app, questions.length ? { confirm: true } : {}, question));
+        + (questions.length ? `\n\n請再次確認：\n${questions.join('\n')}` : '') + target(app);
+      const shownRun = typeof a.id === 'string' && a.id ? { id: a.id } : {};
+      const again = button(isAction ? '再執行一次' : '重新套用', 'action',
+        () => submit(app, questions.length ? { confirm: true, ...shownRun } : shownRun, question));
       again.disabled = busy;
       box.append(again);
     }

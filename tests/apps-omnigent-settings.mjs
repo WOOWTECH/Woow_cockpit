@@ -106,6 +106,7 @@ try{
   assert.match(confirmText,/管理員密碼：設定新密碼/);
   assert.match(confirmText,/重新啟動 Omnigent 伺服器/);
   assert.doesNotMatch(confirmText,/Typed-Password-9/);
+  assert.match(confirmText,/\n\n對象：「Omnigent」（帳號 [a-z]+）$/,'the dialog ends with the app and its account');
   const [verb,stdin]=await fx(()=>window.inputs.at(-1));
   assert.equal(verb,'app-settings-apply');
   assert.deepEqual(JSON.parse(stdin),{base_url:'https://omni.example.com',admin_password:'Typed-Password-9'});
