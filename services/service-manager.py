@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Cockpit privileged service operations. Fixed commands, configured user scopes."""
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -9,6 +10,9 @@ import os
 from pathlib import Path
 import pwd
 import re
+import secrets
+import selectors
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +62,21 @@ SETTINGS_TIMEOUT = {'get': 120, 'apply': 90, 'show-password': 120, 'action': 90,
 SETTINGS_OUTPUT = 256 * 1024
 DOC_OUTPUT = 2 * 1024 * 1024  # a 256 KiB document can grow when escaped into JSON
 SETTINGS_INPUT = 64 * 1024
+# The owner's code runs in a transient scope of its own (systemd-run --scope, as root) in the owner's user-<uid>.slice:
+# the owner's per-user limits apply, its memory and tasks are capped, and the whole tree is killed when the call ends,
+# overruns its time or prints more than the helper reads. runuser starts the command in a session of its own (a PAM
+# session), so a process group of this helper never reaches it; the scope's cgroup reaches everything it started.
+# RuntimeMaxSec ends the scope even when this helper itself is killed.
+SETTINGS_SCOPE = ('MemoryMax=512M', 'MemorySwapMax=0', 'TasksMax=256')
+SETTINGS_GRACE = 15   # seconds RuntimeMaxSec adds to the helper's own timeout
+SETTINGS_LINGER = 2   # seconds the output may stay open after the command ended (held by a process it left behind)
+OWNER_JSON_DEPTH = 32  # nesting of the owner's answer; a get answer nests 4 deep
+OWNER_JSON_DIGITS = 64  # digits of one number in the owner's answer or the page's request
+MAX_NUMBER = 2 ** 53  # numbers the page (JavaScript) holds exactly; the settings engine refuses larger ones too
+# What an audit line may hold of the text it is given (unit names, field names, codes): nothing that could end the
+# line or start a key=value pair of its own.
+AUDIT_UNSAFE = re.compile(r'[^A-Za-z0-9_.:@,\[\]\\+=-]')
+AUDIT_CODE_UNSAFE = re.compile(r'[^A-Za-z0-9_.:-]')
 FIELD_KEY = re.compile(r'[a-z][a-z0-9_]{0,63}\Z')
 ACTION_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,47}\Z')
 TEXT_TYPES = ('text', 'password', 'select', 'url', 'email')
@@ -287,10 +306,23 @@ def details(scope, name):
                      'metrics': {key: f.get(key, '') for key in METRICS}, 'result': f.get('Result', '')}, **logs(scope, resolved)}
 
 
+def audit_text(value, limit):
+    """Text for one key=value of an audit line: only characters that cannot end the line or start another pair."""
+    return AUDIT_UNSAFE.sub('_', str(value))[:limit] or '_'
+
+
+def audit_code(code):
+    """The code of a package's refusal, as an audit result: the package chose it, so only [A-Za-z0-9_.:-], 40 at most."""
+    return AUDIT_CODE_UNSAFE.sub('', str(code if code is not None else ''))[:40] or 'unknown'
+
+
 def audit(scope, name, verb, result):
-    # The elevated Cockpit session owns authentication; never log credentials or command output.
+    # The elevated Cockpit session owns authentication; never log credentials or command output. Every part is cleaned:
+    # a package's code or a crafted name must not forge a second line or another key=value pair.
+    message = (f'scope={audit_text(scope.key, 64)} unit={audit_text(name, 256)} action={audit_text(verb, 2048)} '
+               f'result={audit_text(result, 64)}')
     try:
-        run(['/usr/bin/logger', '-t', 'woowtech-cockpit-services', '--', f'scope={scope.key} unit={name} action={verb} result={result}'], timeout=3)
+        run(['/usr/bin/logger', '-t', 'woowtech-cockpit-services', '--', message], timeout=3)
     except ServiceError:
         pass
 
@@ -385,13 +417,60 @@ def app_links(scope, app_id, values=None):
         return {'internal': validate_app_link(value.get('internal', '')), 'external': validate_app_link(value.get('external', ''), True)}
 
 
+def nesting(value, limit):
+    """How deep lists and objects nest in a parsed JSON value, counted without recursion and only up to limit + 1
+    (str(), json.dumps() and the checks recurse into a deep value)."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            deepest = max(deepest, depth)
+            if deepest > limit:
+                break
+            stack.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return deepest
+
+
+def _json_int(text):
+    if len(text) > OWNER_JSON_DIGITS:
+        raise ValueError('number too long')
+    return int(text)
+
+
+def _json_float(text):
+    if len(text) > OWNER_JSON_DIGITS:
+        raise ValueError('number too long')
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError('number out of range')
+    return value
+
+
+def _json_constant(name):
+    raise ValueError(f'{name} is not allowed')
+
+
+def bounded_json(text, **hooks):
+    """json.loads of text nested at most OWNER_JSON_DEPTH deep, without NaN, Infinity, numbers out of range or numbers
+    of more than OWNER_JSON_DIGITS characters. ValueError for anything else, never RecursionError or OverflowError.
+    The parser is linear in the text and stops a deep document with RecursionError; the depth of what it returns is
+    counted afterwards, without recursion."""
+    try:
+        data = json.loads(text, parse_int=_json_int, parse_float=_json_float, parse_constant=_json_constant, **hooks)
+    except (RecursionError, OverflowError, MemoryError) as error:
+        raise ValueError(type(error).__name__) from None
+    if nesting(data, OWNER_JSON_DEPTH) > OWNER_JSON_DEPTH:
+        raise ValueError('nested too deeply')
+    return data
+
+
 def settings_payload(raw):
     """Protocol 1 (Omnigent): the changes the page sends, checked for shape and size only; the package checks the
     values. An empty object asks the package to run a failed apply again."""
     if len(raw) > SETTINGS_INPUT:
         raise ServiceError('設定內容過大。')
     try:
-        data = json.loads(raw)
+        data = bounded_json(raw)
     except ValueError:
         raise ServiceError('設定內容格式不正確。') from None
     if not isinstance(data, dict) or set(data) - set(SETTINGS_FIELDS):
@@ -413,20 +492,23 @@ def strict_object(raw):
             raise ValueError('duplicate key')
         return dict(pairs)
 
-    def constant(name):
-        raise ValueError(name)
-
     try:
-        data = json.loads(raw, object_pairs_hook=unique, parse_constant=constant)
-    except (ValueError, RecursionError):
+        data = bounded_json(raw, object_pairs_hook=unique)
+    except ValueError:
         raise ServiceError('設定內容格式不正確。') from None
     if not isinstance(data, dict):
         raise ServiceError('設定內容格式不正確。')
     return data
 
 
+def replay(request):
+    """A protocol 2 apply that changes nothing: it asks the package to run its last failed or interrupted run again."""
+    return not request.get('set') and not request.get('clear')
+
+
 def settings_request(data):
-    """Protocol 2: {"set": {field: value}, "clear": [field], "confirm": [field]}, shape only."""
+    """Protocol 2: {"set": {field: value}, "clear": [field], "confirm": [field]}, shape only. A replay (neither set nor
+    clear) answers the questions of the run it replays with "confirm": true."""
     bad = ServiceError('設定內容格式不正確。')
     if set(data) - {'set', 'clear', 'confirm'} or not isinstance(data.get('set', {}), dict):
         raise bad
@@ -434,6 +516,8 @@ def settings_request(data):
         raise bad
     for name in ('clear', 'confirm'):
         names = data.get(name, [])
+        if name == 'confirm' and names is True and replay(data):
+            continue
         if not isinstance(names, list) or len(names) > 64 or len(set(map(str, names))) != len(names) or \
                 not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in names):
             raise bad
@@ -449,8 +533,9 @@ def plausible(field, value):
         return isinstance(value, str) and len(text) <= min(limit, 16384) and chr(0) not in value
     if kind == 'boolean':
         return isinstance(value, bool)
-    if kind == 'number':
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if kind == 'number':  # an int is finite; math.isfinite() of one above 1.8e308 raises OverflowError
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and \
+            (isinstance(value, int) or math.isfinite(value)) and -MAX_NUMBER <= value <= MAX_NUMBER
     if kind == 'env_list':
         limit = field.get('maxlength') if isinstance(field.get('maxlength'), int) else 4096
         items = field.get('max_items') if isinstance(field.get('max_items'), int) else 256
@@ -479,7 +564,8 @@ def check_request(request, fields):
         field = fields.get(key)
         if not field or field.get('type') != 'password' or field.get('clearable') is not True:
             raise ServiceError('設定內容與套件的設定項目不符；請重新讀取設定後再試。')
-    if any(key not in fields for key in request.get('confirm', [])):
+    confirm = request.get('confirm', [])
+    if isinstance(confirm, list) and any(key not in fields for key in confirm):
         raise ServiceError('設定內容與套件的設定項目不符；請重新讀取設定後再試。')
 
 
@@ -492,24 +578,127 @@ def settings_package(scope, app_id):
     return package
 
 
+def ended(process):
+    """True once the process has ended, without reaping it: until it is reaped its id (and process group id) cannot
+    be given to another process, so killing its group stays safe."""
+    try:
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def read_owner(process, pending, deadline, limit):
+    """The stdout of the owner's command, read as it comes and never more than `limit` bytes (None when it printed
+    more), while `pending` (its stdin) is written without blocking. Done when the output is closed and the command
+    ended, or SETTINGS_LINGER seconds after it ended (a process it left holds the output); TimeoutExpired at the
+    deadline."""
+    chunks, size, reading, ended_at = [], 0, True, None
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        if pending is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+            selector.register(process.stdin, selectors.EVENT_WRITE)
+        while True:
+            now = time.monotonic()
+            if ended_at is None and ended(process):
+                ended_at = now
+            if ended_at is not None and (not reading or now - ended_at >= SETTINGS_LINGER):
+                return b''.join(chunks)
+            if now >= deadline:
+                raise subprocess.TimeoutExpired(process.args, 0)
+            wait = min(0.1, deadline - now)  # the end of the command is polled, the pipes are waited on
+            if not selector.get_map():  # output closed, the command still runs
+                time.sleep(wait)
+                continue
+            for key, _ in selector.select(wait):
+                if key.fileobj is process.stdin:
+                    try:
+                        pending = pending[os.write(process.stdin.fileno(), pending[:65536]):]
+                    except BlockingIOError:
+                        continue
+                    except BrokenPipeError:
+                        pending = pending[:0]  # it does not read its stdin
+                    if not pending:
+                        selector.unregister(process.stdin)
+                        process.stdin.close()
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(process.stdout)
+                    reading = False
+                    continue
+                size += len(chunk)
+                if size > limit:
+                    return None
+                chunks.append(chunk)
+
+
+def owner_run(command, payload, timeout, limit, stop):
+    """Run the owner's command: (exit code, stdout bytes, or None when it printed more than `limit`). stdin is the
+    payload or /dev/null, stderr is discarded, nothing is buffered beyond `limit`. However it ends (done, too much
+    output, the deadline: subprocess.TimeoutExpired), stop() then kills what is left in its scope and the command's
+    own process group is killed before it is reaped."""
+    pending = memoryview(payload.encode('utf-8')) if payload is not None else None
+    process = subprocess.Popen(command, stdin=subprocess.PIPE if pending is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV, start_new_session=True)
+    try:
+        output = read_owner(process, pending, time.monotonic() + timeout, limit)
+    finally:
+        stop()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        for stream in (process.stdin, process.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=10)
+    return process.returncode, output
+
+
+def stop_scope(unit):
+    """SIGKILL to every process left in the scope of a settings call; it is often gone already (nothing was left)."""
+    try:
+        run(['/usr/bin/systemctl', 'kill', '--signal=SIGKILL', '--', unit], timeout=15, allow_failure=True)
+    except ServiceError:
+        pass
+
+
+def settings_command(scope, package, args):
+    """(argv, scope unit) of the owner's scripts/settings.py <args>, run as the owner in a transient scope of its own."""
+    uid = scope.user.pw_uid
+    unit = f'woowtech-app-settings-{uid}-{secrets.token_hex(8)}.scope'
+    command = ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect', f'--unit={unit}', f'--slice=user-{uid}.slice',
+               *(f'--property={item}' for item in SETTINGS_SCOPE),
+               f'--property=RuntimeMaxSec={SETTINGS_TIMEOUT[args[0]] + SETTINGS_GRACE}', '--',
+               *scope.command('/usr/bin/python3', '-I', '-c', SETTINGS_LAUNCHER, 'woowtech-app-settings', package, *args,
+                              home=True)]
+    return command, unit
+
+
+def owner_answer(output):
+    """The last line of the owner's output as a JSON object with a boolean ok, or None."""
+    lines = output.decode('utf-8', errors='replace').strip().splitlines() if output is not None else []
+    try:
+        data = bounded_json(lines[-1]) if lines else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get('ok'), bool) else None
+
+
 def run_settings(scope, package, args, payload=None, limit=SETTINGS_OUTPUT):
     """The owner's scripts/settings.py <args>: its last stdout line, one JSON object with a boolean ok."""
-    command = scope.command('/usr/bin/python3', '-I', '-c', SETTINGS_LAUNCHER, 'woowtech-app-settings', package, *args,
-                            home=True)
+    command, unit = settings_command(scope, package, args)
     try:
-        result = subprocess.run(command, input=payload, capture_output=True, text=True, env=ENV,
-                                timeout=SETTINGS_TIMEOUT[args[0]], errors='replace')
+        code, output = owner_run(command, payload, SETTINGS_TIMEOUT[args[0]], limit, lambda: stop_scope(unit))
     except subprocess.TimeoutExpired:
         raise ServiceError('設定操作逾時，結果尚未確認；請重新整理後確認。') from None
     except OSError as error:
         raise ServiceError(f'無法執行管理工具：{error.strerror}') from None
-    if result.returncode == 3:
+    if code == 3:
         raise ServiceError('這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。')
-    try:
-        data = json.loads(result.stdout.strip().splitlines()[-1]) if len(result.stdout) <= limit else None
-    except (IndexError, ValueError):
-        data = None
-    if not isinstance(data, dict) or not isinstance(data.get('ok'), bool):
+    data = owner_answer(output)
+    if data is None:
         raise ServiceError('應用套件沒有回傳可讀取的設定結果。')
     return data
 
@@ -543,7 +732,7 @@ def app_settings(scope, app_id, verb, raw=None):
         data = strict_object(raw) if app_id not in SCHEMA1_APPS else None
         if data is None:
             try:
-                legacy = json.loads(raw) if len(raw) <= SETTINGS_INPUT else None
+                legacy = bounded_json(raw) if len(raw) <= SETTINGS_INPUT else None
             except ValueError:
                 legacy = None
             if not isinstance(legacy, dict) or not set(legacy) & {'set', 'clear', 'confirm'}:
@@ -554,17 +743,19 @@ def app_settings(scope, app_id, verb, raw=None):
         if data is not None:
             request = settings_request(data)
             changed = sorted(request.get('set', {})) + sorted(f'{key}:clear' for key in request.get('clear', []))
-            names = ','.join(changed) or 'again'
-            if request.get('set') or request.get('clear') or request.get('confirm'):
+            names = ','.join(changed) or ('again,confirmed' if request.get('confirm') else 'again')
+            confirm = request.get('confirm', [])
+            # A replay ({} or {"confirm": true}) needs no fields; a protocol 1 package refuses any protocol 2 request.
+            if not replay(request) or (confirm and confirm is not True) or app_id in SCHEMA1_APPS:
                 current = run_settings(scope, package, ['get'])  # the fields this package version declares
                 if not current['ok']:
-                    audit(scope, app_id, f'settings-apply[{names}]', 'refused:' + str(current.get('code', 'unknown'))[:40])
+                    audit(scope, app_id, f'settings-apply[{names}]', 'refused:' + audit_code(current.get('code')))
                     return refusal(current)
                 check_request(request, declared_fields(current))
             payload = json.dumps(request, ensure_ascii=False)
     data = run_settings(scope, package, [verb], payload)
     if verb != 'get':
-        outcome = 'started' if data['ok'] else 'refused:' + str(data.get('code', 'unknown'))[:40]
+        outcome = 'started' if data['ok'] else 'refused:' + audit_code(data.get('code'))
         audit(scope, app_id, f'settings-{verb}' + (f'[{names}]' if names else ''), outcome)
     if not data['ok']:
         return refusal(data)
@@ -588,8 +779,7 @@ def app_settings_action(scope, app_id, action_id, raw):
         data = run_settings(scope, package, ['action', action_id], json.dumps(request))
     else:
         data = current
-    audit(scope, app_id, f'settings-action[{action_id}]',
-          'started' if data['ok'] else 'refused:' + str(data.get('code', 'unknown'))[:40])
+    audit(scope, app_id, f'settings-action[{action_id}]', 'started' if data['ok'] else 'refused:' + audit_code(data.get('code')))
     return data if data['ok'] else refusal(data)
 
 
@@ -709,4 +899,7 @@ if __name__ == '__main__':
         print(json.dumps(main(sys.argv[1:]), ensure_ascii=False))
     except (ServiceError, OSError, ValueError, KeyError) as error:
         print(json.dumps({'error': str(error)}, ensure_ascii=False))
+        sys.exit(1)
+    except Exception as error:  # anything unforeseen: still one JSON line for the page, never a traceback
+        print(json.dumps({'error': f'服務管理工具發生未預期的錯誤（{type(error).__name__}）。'}, ensure_ascii=False))
         sys.exit(1)

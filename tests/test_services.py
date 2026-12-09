@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -337,16 +339,38 @@ class ServiceManagerContract(unittest.TestCase):
 
 class AppSettingsContract(unittest.TestCase):
     """app-settings-*: the owner's own package answers; this helper only routes and checks shapes."""
-    setUp = ServiceManagerContract.setUp
     replace = ServiceManagerContract.replace
     outputs = ServiceManagerContract.outputs
     commands = ServiceManagerContract.commands
     APP = 'omnigent-server.service'
 
-    def prefix(self, package='omnigent'):
-        return ['/usr/sbin/runuser', '-u', 'alice', '--', '/usr/bin/env', 'XDG_RUNTIME_DIR=/run/user/1042',
+    def setUp(self):
+        ServiceManagerContract.setUp(self)
+        # The owner's command answers through the subprocess.run mock (OwnerRunContract runs the real reader); the
+        # scope it would run in is stopped through stop_scope, recorded here.
+        self.stopped = []
+        self.replace(manager, 'stop_scope', side_effect=self.stopped.append)
+        self.replace(manager, 'owner_run', side_effect=self.owner_run)
+        self.replace(manager.secrets, 'token_hex', return_value='f00df00df00df00d')
+
+    def owner_run(self, command, payload, timeout, limit, stop):
+        try:
+            reply = manager.subprocess.run(command, input=payload, env=manager.ENV, timeout=timeout)
+        finally:
+            stop()
+        output = reply.stdout.encode() if isinstance(reply.stdout, str) else reply.stdout
+        return reply.returncode, output if len(output) <= limit else None
+
+    UNIT = 'woowtech-app-settings-1042-f00df00df00df00d.scope'
+
+    def command(self, package, *args):
+        """The owner's scripts/settings.py <args>, as the helper runs it: in a transient scope, as the owner."""
+        return ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect', f'--unit={self.UNIT}',
+                '--slice=user-1042.slice', '--property=MemoryMax=512M', '--property=MemorySwapMax=0',
+                '--property=TasksMax=256', f'--property=RuntimeMaxSec={manager.SETTINGS_TIMEOUT[args[0]] + 15}', '--',
+                '/usr/sbin/runuser', '-u', 'alice', '--', '/usr/bin/env', 'XDG_RUNTIME_DIR=/run/user/1042',
                 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1042/bus', 'HOME=/home/alice', '/usr/bin/python3', '-I',
-                '-c', manager.SETTINGS_LAUNCHER, 'woowtech-app-settings', package]
+                '-c', manager.SETTINGS_LAUNCHER, 'woowtech-app-settings', package, *args]
 
     def main_with_stdin(self, argv, text):
         with patch.object(manager.sys, 'stdin', io.StringIO(text)):
@@ -360,7 +384,7 @@ class AppSettingsContract(unittest.TestCase):
             self.assertEqual(manager.main(['app-settings-get', 'user:alice', self.APP]), answer)
             manager.main(['app-settings-show-password', 'user:alice', self.APP])
         calls = self.commands('woowtech-app-settings')
-        self.assertEqual(calls, [self.prefix() + ['get'], self.prefix() + ['show-password']])
+        self.assertEqual(calls, [self.command('omnigent', 'get'), self.command('omnigent', 'show-password')])
         for call in self.process.call_args_list:
             if 'woowtech-app-settings' not in call.args[0]:
                 continue
@@ -376,7 +400,7 @@ class AppSettingsContract(unittest.TestCase):
         request = {'admin_password': 'Secret-Value-1', 'base_url': 'https://omni.example.com'}
         self.assertTrue(self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps(request))['started'])
         call = next(c for c in self.process.call_args_list if 'woowtech-app-settings' in c.args[0])
-        self.assertEqual(call.args[0], self.prefix() + ['apply'])
+        self.assertEqual(call.args[0], self.command('omnigent', 'apply'))
         self.assertEqual(json.loads(call.kwargs['input']), request)
         for every in self.process.call_args_list:
             self.assertFalse(any('Secret-Value-1' in arg for arg in every.args[0]), every.args[0])
@@ -442,10 +466,12 @@ V2_GET = {'ok': True, 'schema': 2, 'app': 'n8n', 'package_version': '2.43.6', 'f
 class AppSettingsV2Contract(unittest.TestCase):
     """Protocol 2 (app-settings/README.md): every package but Omnigent's. The helper checks shapes and that every
     key is a field of the package's own fresh get; the package checks the values."""
-    setUp = ServiceManagerContract.setUp
+    setUp = AppSettingsContract.setUp
     replace = ServiceManagerContract.replace
     commands = ServiceManagerContract.commands
-    prefix = AppSettingsContract.prefix
+    owner_run = AppSettingsContract.owner_run
+    command = AppSettingsContract.command
+    UNIT = AppSettingsContract.UNIT
     main_with_stdin = AppSettingsContract.main_with_stdin
     APP = 'n8n.service'
 
@@ -482,7 +508,7 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertNotIn('Leaked-Secret', json.dumps(result))
         self.assertEqual(result['values']['smtp_port'], 465)
         call, = self.settings_calls()
-        self.assertEqual(call.args[0], self.prefix('n8n') + ['get'])
+        self.assertEqual(call.args[0], self.command('n8n', 'get'))
         self.assertIsNone(call.kwargs['input'])
         self.assertFalse(self.commands('/usr/bin/logger'))  # reading is not audited
         # Every app of the catalogue reaches its own package; the configuration directory names the package.
@@ -492,7 +518,7 @@ class AppSettingsV2Contract(unittest.TestCase):
             with self.subTest(app=app):
                 self.package()
                 manager.main(['app-settings-get', 'user:alice', app])
-                self.assertEqual(self.settings_calls()[0].args[0], self.prefix(package) + ['get'])
+                self.assertEqual(self.settings_calls()[0].args[0], self.command(package, 'get'))
 
     def test_apply_checks_the_request_against_a_fresh_get_and_sends_it_on_stdin_only(self):
         self.package()
@@ -502,8 +528,8 @@ class AppSettingsV2Contract(unittest.TestCase):
                    'clear': ['smtp_password'], 'confirm': ['smtp_host']}
         self.assertTrue(self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps(request))['started'])
         get, apply = self.settings_calls()
-        self.assertEqual(get.args[0], self.prefix('n8n') + ['get'])
-        self.assertEqual(apply.args[0], self.prefix('n8n') + ['apply'])
+        self.assertEqual(get.args[0], self.command('n8n', 'get'))
+        self.assertEqual(apply.args[0], self.command('n8n', 'apply'))
         self.assertEqual(json.loads(apply.kwargs['input']), request)
         for every in self.process.call_args_list:
             self.assertFalse(any('Typed-Secret-9' in arg for arg in every.args[0]), every.args[0])
@@ -595,7 +621,7 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertTrue(result['started'])
         get, action = self.settings_calls()
         self.assertEqual(get.args[0][-1], 'get')
-        self.assertEqual(action.args[0], self.prefix('n8n') + ['action', 'clear-redis'])
+        self.assertEqual(action.args[0], self.command('n8n', 'action', 'clear-redis'))
         self.assertEqual(json.loads(action.kwargs['input']), {'confirm': True})
         self.assertIn('action=settings-action[clear-redis] result=started', self.commands('/usr/bin/logger')[0][-1])
         self.package(action={'ok': False, 'code': 'unavailable', 'error': '目前無法使用。'})
@@ -626,7 +652,7 @@ class AppSettingsV2Contract(unittest.TestCase):
         got = manager.main(['app-settings-doc', 'user:alice', self.APP, 'changelog'])
         self.assertEqual(got, {'ok': True, 'doc': 'changelog', 'path': 'CHANGELOG.md', 'markdown': big, 'truncated': True})
         call, = self.settings_calls()
-        self.assertEqual(call.args[0], self.prefix('n8n') + ['doc', 'changelog'])
+        self.assertEqual(call.args[0], self.command('n8n', 'doc', 'changelog'))
         self.assertIsNone(call.kwargs['input'])
         self.assertFalse(self.commands('/usr/bin/logger'))
         self.package(doc={'ok': False, 'code': 'doc-missing', 'error': '套件沒有提供這份文件。'})
@@ -643,6 +669,195 @@ class AppSettingsV2Contract(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(manager.ServiceError):
                 manager.main(argv)
         self.assertFalse(self.settings_calls())
+
+
+    def test_every_call_runs_in_a_scope_of_its_own_that_is_stopped_afterwards(self):
+        self.package()
+        manager.main(['app-settings-get', 'user:alice', self.APP])
+        self.assertEqual(self.stopped, [self.UNIT])
+        call, = self.settings_calls()
+        self.assertEqual(call.args[0][:11], ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect',
+                                             f'--unit={self.UNIT}', '--slice=user-1042.slice',
+                                             '--property=MemoryMax=512M', '--property=MemorySwapMax=0',
+                                             '--property=TasksMax=256',
+                                             f'--property=RuntimeMaxSec={manager.SETTINGS_TIMEOUT["get"] + 15}', '--'])
+        self.assertEqual(call.args[0][11:15], ['/usr/sbin/runuser', '-u', 'alice', '--'])
+        self.package()
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
+        self.assertEqual(len(self.stopped), 3)  # the fresh get and the apply each had their own scope
+        # a timeout stops the scope too
+        self.package(get=subprocess.TimeoutExpired(['x'], 1))
+        with self.assertRaisesRegex(manager.ServiceError, '逾時'):
+            manager.main(['app-settings-get', 'user:alice', self.APP])
+        self.assertEqual(len(self.stopped), 4)
+
+    def test_output_too_deep_too_large_or_not_finite_is_no_answer_never_a_crash(self):
+        deep = '[' * 100000 + ']' * 100000
+        nested = json.dumps(dict(V2_GET, pad=json.loads('[' * 40 + ']' * 40)))
+        huge = json.dumps(V2_GET)[:-1] + ', "pad": ' + '9' * 70 + '}'
+        for text in (deep, nested, huge, json.dumps(V2_GET)[:-1] + ', "pad": NaN}',
+                     json.dumps(V2_GET)[:-1] + ', "pad": 1e400}'):
+            for argv in (['app-settings-get', 'user:alice', self.APP], ['app-settings-doc', 'user:alice', self.APP, 'guide']):
+                with self.subTest(text=text[:30], argv=argv[0]):
+                    self.package(get=subprocess.CompletedProcess([], 0, text, ''),
+                                 doc=subprocess.CompletedProcess([], 0, text, ''))
+                    with self.assertRaisesRegex(manager.ServiceError, '沒有回傳'):
+                        manager.main(argv)
+        shallow = dict(V2_GET, pad=json.loads('[' * 30 + ']' * 30))  # deep enough for any real answer
+        self.package(get=shallow)
+        self.assertEqual(manager.main(['app-settings-get', 'user:alice', self.APP])['pad'], shallow['pad'])
+        # The checks stay linear: unterminated strings full of escapes, 2 MiB of them, answer at once.
+        started = time.monotonic()
+        for text in ('"\\' * (1024 * 1024), '"' + '\\"' * (1024 * 1024), '[' * (1024 * 1024)):
+            self.assertIsNone(manager.owner_answer(text.encode()))
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_requests_with_numbers_or_nesting_beyond_reason_are_refused_before_any_command(self):
+        self.package()
+        for text in ('{"set": {"smtp_port": ' + '9' * 400 + '}}', '{"set": {"smtp_port": 1e400}}',
+                     '{"set": ' + '[' * 30000 + ']' * 30000 + '}'):
+            with self.subTest(text=text[:40]), self.assertRaisesRegex(manager.ServiceError, '格式不正確'):
+                self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
+        self.process.assert_not_called()
+        for number in (10 ** 60, -(10 ** 60), manager.MAX_NUMBER + 1):  # a number the page cannot have sent
+            with self.subTest(number=str(number)[:20]):
+                self.package()
+                with self.assertRaisesRegex(manager.ServiceError, '設定項目不符'):
+                    self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                         json.dumps({'set': {'smtp_port': number}}))
+                self.assertEqual([call.args[0][-1] for call in self.settings_calls()], ['get'])
+        # protocol 1 (Omnigent): the same guards
+        with self.assertRaisesRegex(manager.ServiceError, '格式不正確'):
+            self.main_with_stdin(['app-settings-apply', 'user:alice', 'omnigent-server.service'],
+                                 '[' * 30000 + ']' * 30000)
+
+    def test_a_package_code_cannot_forge_an_audit_line(self):
+        forged = 'x\nscope=system unit=a action=stop result=ok\r' + 'y' * 100
+        self.package(apply={'ok': False, 'code': forged, 'error': 'no'},
+                     action={'ok': False, 'code': forged, 'error': 'no'})
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
+        self.main_with_stdin(['app-settings-action', 'user:alice', self.APP, 'clear-redis'], '{}')
+        lines = [command[-1] for command in self.commands('/usr/bin/logger')]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertNotRegex(line, r'[\x00-\x1f\x7f]')
+                self.assertEqual(re.findall(r'(\w+)=', line), ['scope', 'unit', 'action', 'result'])
+                self.assertRegex(line, r'result=refused:[A-Za-z0-9_.:-]{1,40}\Z')
+        self.assertEqual(manager.audit_code('a b=c\n'), 'abc')
+        self.assertEqual(manager.audit_code(None), 'unknown')
+        self.assertEqual(manager.audit_text('n8n.service\nscope=system x', 64), 'n8n.service_scope=system_x')
+
+    def test_a_replay_confirms_with_true_and_nothing_else_does(self):
+        self.package()
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": true}')
+        apply, = self.settings_calls()  # a replay needs no fields: no fresh get
+        self.assertEqual(json.loads(apply.kwargs['input']), {'confirm': True})
+        self.assertIn('action=settings-apply[again,confirmed]', self.commands('/usr/bin/logger')[-1][-1])
+        self.package()
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": ["smtp_host"]}')
+        self.assertEqual([call.args[0][-1] for call in self.settings_calls()], ['get', 'apply'])
+        self.package()
+        for text in ('{"set": {"smtp_host": "x"}, "confirm": true}', '{"clear": ["smtp_password"], "confirm": true}',
+                     '{"confirm": false}', '{"confirm": "true"}'):
+            with self.subTest(text=text), self.assertRaisesRegex(manager.ServiceError, '格式不正確'):
+                self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
+        self.assertFalse(self.settings_calls())
+        # Omnigent's protocol 1 package refuses any protocol 2 request through the fresh get
+        self.package(get={'ok': True, 'schema': 1, 'settings': {}})
+        with self.assertRaisesRegex(manager.ServiceError, '設定格式不同'):
+            self.main_with_stdin(['app-settings-apply', 'user:alice', 'omnigent-server.service'], '{"confirm": true}')
+
+
+class OwnerRunContract(unittest.TestCase):
+    """owner_run for real, with plain child processes in place of the scoped owner command: bounded reading, stdin,
+    the deadline, a process left behind, and stop() and the process group kill on every way out."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.stops = 0
+
+    def stop(self):
+        self.stops += 1
+
+    def child(self, code):
+        return [sys.executable, '-I', '-c', code]
+
+    def gone(self, pid_file):
+        """The process whose pid the child wrote is gone (or a zombie nobody waits for) within a few seconds."""
+        pid = int(Path(pid_file).read_text())
+        for _ in range(50):
+            try:
+                with open(f'/proc/{pid}/stat', encoding='ascii') as handle:
+                    if handle.read().rsplit(')', 1)[1].split()[0] == 'Z':
+                        return True
+            except (FileNotFoundError, ProcessLookupError):
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_output_and_exit_code_pass_through_with_stdin_or_dev_null(self):
+        code = ('import json, os, sys\n'
+                'print("progress")\n'
+                'print(json.dumps({"ok": True, "stdin": sys.stdin.read(), "fd0": os.path.realpath("/proc/self/fd/0")}))\n'
+                'sys.exit(4)\n')
+        status, output = manager.owner_run(self.child(code), '{"confirm": true}', 30, 4096, self.stop)
+        self.assertEqual(status, 4)
+        self.assertEqual(json.loads(output.decode().splitlines()[-1])['stdin'], '{"confirm": true}')
+        status, output = manager.owner_run(self.child(code), None, 30, 4096, self.stop)
+        self.assertEqual(json.loads(output.decode().splitlines()[-1])['fd0'], '/dev/null')  # get and doc read nothing
+        self.assertEqual(self.stops, 2)
+
+    def test_output_beyond_the_limit_is_cut_off_at_once_and_the_command_killed(self):
+        pid = Path(self.temp.name) / 'pid'
+        code = (f'import os, sys\nopen({str(pid)!r}, "w").write(str(os.getpid()))\n'
+                'block = b"A" * 1048576\nwhile True:\n    sys.stdout.buffer.write(block)\n')
+        started = time.monotonic()
+        status, output = manager.owner_run(self.child(code), None, 60, 256 * 1024, self.stop)
+        self.assertIsNone(output)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.stops, 1)
+        self.assertTrue(self.gone(pid))
+
+    def test_the_deadline_kills_the_command_and_what_it_started(self):
+        pid = Path(self.temp.name) / 'pid'
+        code = (f'import subprocess, time\nchild = subprocess.Popen(["sleep", "60"])\n'
+                f'open({str(pid)!r}, "w").write(str(child.pid))\ntime.sleep(60)\n')
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            manager.owner_run(self.child(code), None, 1, 4096, self.stop)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.stops, 1)
+        self.assertTrue(self.gone(pid))
+
+    def test_a_process_left_holding_the_output_does_not_hold_the_answer(self):
+        pid = Path(self.temp.name) / 'pid'
+        code = (f'import subprocess\nchild = subprocess.Popen(["sleep", "60"])\n'
+                f'open({str(pid)!r}, "w").write(str(child.pid))\nprint(\'{{"ok": true}}\', flush=True)\n')
+        started = time.monotonic()
+        status, output = manager.owner_run(self.child(code), None, 60, 4096, self.stop)
+        self.assertEqual((status, output.strip()), (0, b'{"ok": true}'))
+        self.assertLess(time.monotonic() - started, manager.SETTINGS_LINGER + 5)
+        self.assertTrue(self.gone(pid))
+
+    def test_a_command_that_reads_no_stdin_or_closes_its_output_early(self):
+        status, output = manager.owner_run(self.child('print("done")'), 'x' * (1024 * 1024), 30, 4096, self.stop)
+        self.assertEqual((status, output), (0, b'done\n'))  # a large payload nobody reads blocks nothing
+        code = 'import os, sys, time\nprint("bye", flush=True)\nos.close(1)\ntime.sleep(1)\nsys.exit(5)\n'
+        started = time.monotonic()
+        status, output = manager.owner_run(self.child(code), None, 30, 4096, self.stop)
+        self.assertEqual((status, output), (5, b'bye\n'))  # it was waited for, not killed when the output closed
+        self.assertGreaterEqual(time.monotonic() - started, 0.9)
+
+    def test_stop_scope_kills_the_scope_and_never_fails(self):
+        with patch.object(manager.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'not loaded')) as run:
+            manager.stop_scope('woowtech-app-settings-1042-f00d.scope')
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/systemctl', 'kill', '--signal=SIGKILL', '--',
+                                                 'woowtech-app-settings-1042-f00d.scope'])
+        for failure in (subprocess.TimeoutExpired('systemctl', 15), FileNotFoundError(2, 'missing')):
+            with patch.object(manager.subprocess, 'run', side_effect=failure):
+                manager.stop_scope('x.scope')  # no exception
 
 
 class SettingsLauncherContract(unittest.TestCase):

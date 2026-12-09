@@ -118,6 +118,8 @@ Cockpit 端（helper 的應用清單、通用表單頁）是另一個工作項�
 
 helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=… DBUS_SESSION_BUS_ADDRESS=… HOME=…`，固定 PATH），讀 `~/.config/<app>/package-dir`，執行 `/usr/bin/python3 -I <套件目錄>/scripts/settings.py <動作>`。這段沿用 PR #30 的 `SETTINGS_LAUNCHER`；結束碼 **3** 保留給「套件沒有 scripts/settings.py」，引擎與薄殼從不使用。
 
+每次呼叫都在 root 建立的暫時 scope 裡（`systemd-run --scope`，擁有者的 `user-<uid>.slice`，有記憶體、程序數與執行時間上限）。呼叫結束時 scope 裡剩下的程序會被結束，所以 `get`／`apply`／`action`／`doc` 不能留下在背景繼續的程序；背景作業一律交給 `systemd-run --user`（引擎的 `<app>-settings-apply.service`），它由使用者的 systemd 啟動，不在這個 scope 裡。helper 只讀最後一行之前最多 256 KiB（`doc` 2 MiB）的輸出，`get`／`doc` 的標準輸入是 `/dev/null`。
+
 | 動作 | stdin | 成功時（exit 0） |
 | --- | --- | --- |
 | `get` | 不讀 | 見下方 |

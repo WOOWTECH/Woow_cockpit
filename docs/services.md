@@ -71,15 +71,17 @@ sudo python3 scripts/manage.py install
 | 指令 | 參數與標準輸入 | 回傳 |
 | --- | --- | --- |
 | `app-settings-get <範圍> <主要服務>` | — | 套件 `scripts/settings.py get` 的回覆（協定 v2；Omnigent 為協定 1）。密碼欄位的值一律改寫成 `{"set": true\|false}`。 |
-| `app-settings-apply <範圍> <主要服務>` | 標準輸入一個 JSON 物件（≤ 64 KiB）：`{"set": {…}, "clear": […], "confirm": […]}`；`{}` 重新執行上次失敗或中斷的作業。Omnigent 仍是協定 1 的 `{欄位: 文字}`。 | 套件的回覆，例如 `{"ok": true, "started": true, "id", "changes"}`；套件拒絕時 `{"ok": false, "code", "field", "message"}`。 |
+| `app-settings-apply <範圍> <主要服務>` | 標準輸入一個 JSON 物件（≤ 64 KiB）：`{"set": {…}, "clear": […], "confirm": […]}`；`{}` 重新執行上次失敗或中斷的作業，那次作業有要確認的事時送 `{"confirm": true}`（只能用在重新執行）。Omnigent 仍是協定 1 的 `{欄位: 文字}`。 | 套件的回覆，例如 `{"ok": true, "started": true, "id", "changes"}`；套件拒絕時 `{"ok": false, "code", "field", "message"}`。 |
 | `app-settings-action <範圍> <主要服務> <動作 id>` | 標準輸入 `{"confirm": true}` 或 `{}` | 同上，`{"ok": true, "started": true, "id", "action"}` |
 | `app-settings-doc <範圍> <主要服務> guide\|changelog` | — | `{"ok": true, "doc", "path", "markdown", "truncated"}`（helper 接受最多 2 MiB 的輸出） |
 | `app-stats <範圍> <主要服務>` | — | `{"unit", "units": [{"id", "active", "memory", "cpu_nsec"}], "cpus", "sampled_ns"}`：應用各元件的 `MemoryCurrent`、`CPUUsageNSec`（未追蹤時為 null），以及取樣時的 CLOCK_MONOTONIC 奈秒 |
 | `app-boot-get <範圍> <主要服務>` | — | `{"unit", "kind", "unit_file_state", "wanted_by", "boot_target", "linger", "starts_at_boot", "restart", "restart_sec", "restarts"}` |
 
 - 套件程式以服務擁有者身分執行：`runuser` 後由固定的 Python 程式（`python3 -I -c`，不是 shell 字串）讀 `package-dir`，確認是絕對路徑且有 `scripts/settings.py` 後以固定參數執行；找不到時結束碼 3，頁面請使用者先更新套件。root 不讀寫擁有者家目錄裡的檔案，也不執行套件程式。
-- `app-settings-apply` 先檢查格式（只有 `set`／`clear`／`confirm`，鍵名只能是小寫英數與底線，不能重複、不能有 NaN），再以新讀到的 `get` 確認每個鍵都是套件宣告的欄位、值的 JSON 型別與長度合理、只清除可清除的密碼；值本身由套件檢查。`app-settings-action` 同樣先確認動作是套件宣告的。
-- 稽核紀錄（journal 的 `woowtech-cockpit-services` tag）只記欄位名稱或動作 id 與結果，例如 `action=settings-apply[smtp_host,smtp_password:clear] result=started`，從不記值；讀取類指令不記錄。
+- 每次呼叫都在自己的暫時 scope 裡執行（root 的 `systemd-run --scope`，放在擁有者的 `user-<uid>.slice`，`MemoryMax=512M`、`MemorySwapMax=0`、`TasksMax=256`、`RuntimeMaxSec`＝逾時加 15 秒）：擁有者的每人限制照樣適用，套件程式留下的程序（包括自己另開 session 的）都在同一個 cgroup。`runuser` 會替指令開新的 session，所以只殺 helper 的程序群組殺不到它們；呼叫結束、逾時或輸出超過上限時，helper 以 `systemctl kill --signal=SIGKILL` 結束整個 scope，helper 自己被終止時也會在 `RuntimeMaxSec` 後結束。
+- helper 邊讀邊限制輸出：`get`／`apply`／`action` 最多 256 KiB、`doc` 最多 2 MiB，超過就立刻停止並結束整個 scope，回「應用套件沒有回傳可讀取的設定結果」，不會先把輸出全部讀進 root 的記憶體；標準錯誤直接丟棄。`get` 與 `doc` 的標準輸入是 `/dev/null`。指令結束後若有它留下的程序還開著輸出，最多再等 2 秒。最後一行 JSON 巢狀超過 32 層、數字超過 64 位數、或有 NaN／Infinity 時同樣視為沒有可讀取的結果，不會讓 helper 當掉；頁面送來的內容也用同樣的限制。
+- `app-settings-apply` 先檢查格式（只有 `set`／`clear`／`confirm`，鍵名只能是小寫英數與底線，不能重複、不能有 NaN），再以新讀到的 `get` 確認每個鍵都是套件宣告的欄位、值的 JSON 型別與長度合理（數字的絕對值最多 2^53）、只清除可清除的密碼；值本身由套件檢查。`{}` 與 `{"confirm": true}`（重新執行）不需要新的 `get`；Omnigent 的協定 1 套件收到任何協定 2 格式都會在新的 `get` 被擋下。`app-settings-action` 同樣先確認動作是套件宣告的。
+- 稽核紀錄（journal 的 `woowtech-cockpit-services` tag）只記欄位名稱或動作 id 與結果，例如 `action=settings-apply[smtp_host,smtp_password:clear] result=started`，從不記值；讀取類指令不記錄。套件拒絕時的代碼由套件決定，只保留 `[A-Za-z0-9_.:-]`、最多 40 個字元；每一段都會清掉換行、空白等可能偽造另一行或另一組 `key=value` 的字元。重新執行記成 `settings-apply[again]`，附確認時是 `settings-apply[again,confirmed]`。
 - `app-stats` 與 `app-boot-get` 只執行 `systemctl show`（使用者範圍以擁有者身分），不讀日誌。`app-stats` 的元件清單與 `apps-catalog/stacks.js` 相同（測試會比對），清單以外的服務只看它自己。`app-boot-get` 沿著 `WantedBy`／`RequiredBy` 最多追三層 target，判斷是否由開機目標（使用者範圍為 `default.target`）帶起，linger 讀 `/var/lib/systemd/linger/<帳號>`。
 
 ## 邊界
