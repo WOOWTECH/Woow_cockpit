@@ -1,0 +1,3 @@
+# Engine releases: <ENGINE_VERSION>  <sha256 of woow_app_settings.py>. A version is an identity: change the
+# engine only together with a new line here (tests/test_app_settings.py checks it); packages pin the same pair.
+2.0.0  306a77619b42ad56b55187d3ad8e1c38a3f8798f2c86e4b0191b48d74dde0c6c

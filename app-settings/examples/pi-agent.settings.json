@@ -1,0 +1,102 @@
+{
+  "schema": 2,
+  "app": "pi-agent",
+  "title": "Pi Agent",
+  "env_file": ".config/pi-agent/pi-agent.env",
+  "version": [
+    {"file": "VERSION"},
+    {"changelog": "CHANGELOG.md"},
+    {"git": "describe"}
+  ],
+  "docs": {
+    "guide": "README_zh-TW.md",
+    "changelog": "CHANGELOG.md",
+    "homepage": "https://github.com/WOOWTECH/Woow_podman_pi_agent_package"
+  },
+  "units": ["pi-web.service"],
+  "install": {"argv": ["scripts/install.sh"]},
+  "apply_timeout": 3600,
+  "fields": [
+    {
+      "key": "timezone",
+      "label": "時區",
+      "description": "IANA 時區名稱，影響日誌時戳、session 記錄檔名與影片管線 SRT 字幕時序。儲存後會重新執行安裝程式並重新啟動 pi-web。",
+      "type": "select",
+      "options": [
+        {"value": "Asia/Taipei", "label": "Asia/Taipei（台北）"},
+        {"value": "Asia/Tokyo", "label": "Asia/Tokyo（東京）"},
+        {"value": "Asia/Shanghai", "label": "Asia/Shanghai（上海）"},
+        {"value": "Asia/Hong_Kong", "label": "Asia/Hong_Kong（香港）"},
+        {"value": "America/New_York", "label": "America/New_York（紐約）"},
+        {"value": "America/Los_Angeles", "label": "America/Los_Angeles（洛杉磯）"},
+        {"value": "Europe/London", "label": "Europe/London（倫敦）"},
+        {"value": "UTC", "label": "UTC（世界協調時間）"}
+      ],
+      "default": "Asia/Taipei",
+      "required": true,
+      "apply": "install",
+      "env": "PI_TZ"
+    },
+    {
+      "key": "log_level",
+      "label": "記錄等級",
+      "description": "控制 pi-web 的訊息詳細程度。排查影片管線或 Playwright 問題時切到 debug；要清靜切到 warn。儲存後會重新執行安裝程式並重新啟動 pi-web。",
+      "type": "select",
+      "options": [
+        {"value": "error", "label": "error（僅錯誤）"},
+        {"value": "warn", "label": "warn（警告）"},
+        {"value": "info", "label": "info（一般資訊）"},
+        {"value": "debug", "label": "debug（除錯模式）"}
+      ],
+      "default": "info",
+      "required": true,
+      "apply": "install",
+      "env": "PI_LOG_LEVEL"
+    },
+    {
+      "key": "env_vars",
+      "label": "額外環境變數",
+      "description": "進階逃生門：每一筆會成為 pi-web 進程的一個環境變數（KEY=VALUE），例如 proxy 設定、provider baseURL 覆寫、Playwright 下載鏡像。AI 供應商的 API key 請在 pi-web 的模型頁設定。儲存後會重新啟動 pi-web。",
+      "type": "env_list",
+      "group": "advanced",
+      "storage": {"kind": "env_block", "file": ".config/pi-agent/pi-agent-extra.env"},
+      "max_items": 64,
+      "allow_chars": " \"'\\$`%",
+      "deny": [
+        "PI_WEB_*", "PI_AGENT_DATA_DIR", "PI_TZ", "PI_LOG_LEVEL", "PI_VIDEO_TOOLS", "TZ", "LOG_LEVEL",
+        "VIDEO_PIPELINE_ENABLED", "RESET_VIDEO_TOOLS", "CONTAINER_HOST", "DOCKER_HOST", "DBUS_SESSION_BUS_ADDRESS",
+        "HOST_HOME"
+      ],
+      "apply": "runtime",
+      "restart": ["pi-web.service"]
+    },
+    {
+      "key": "video_tools",
+      "label": "影片工具（完整版映像）",
+      "description": "開啟：使用含 ffmpeg、Playwright-Chromium、中日韓字型與 rclone 的完整映像。關閉：改用精簡映像，影片功能停用。Podman 版專屬；儲存後會重新建置映像並重新啟動 pi-web。",
+      "type": "boolean",
+      "group": "advanced",
+      "default": true,
+      "apply": "install",
+      "env": "PI_VIDEO_TOOLS",
+      "confirm_change": "會重新建置 pi-web 映像（可能需要數十分鐘）並重新啟動 pi-web，期間 Pi Agent 無法使用。"
+    }
+  ],
+  "actions": [
+    {
+      "id": "reset-video-tools",
+      "label": "重設影片工具",
+      "description": "清掉 Python venv、Playwright 瀏覽器快取與安裝標記，再重新啟動 pi-web，強制重新下載全套影片工具（約 720 MB，需要數分鐘）。",
+      "confirm": "會刪除已下載的影片工具並重新啟動 pi-web，之後在背景重新下載約 720 MB；期間影片功能無法使用。確定要繼續？",
+      "argv": ["scripts/reset-video-tools.sh"],
+      "restart": ["pi-web.service"],
+      "timeout": 900,
+      "available_when": {
+        "env": "PI_VIDEO_TOOLS",
+        "in": ["true"],
+        "default": "true",
+        "note": "精簡映像（影片工具關閉）沒有影片工具可以重設。"
+      }
+    }
+  ]
+}
