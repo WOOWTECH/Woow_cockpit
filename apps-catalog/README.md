@@ -14,6 +14,6 @@ Cockpit「工具 → 應用軟體」提供使用者導向的服務卡片與詳�
 
 ## Omnigent 設定
 
-使用者帳號安裝的 Omnigent（Woow_podman_omnigent_package）在「設定」頁另有「Omnigent 設定」，項目與 WOOW Home Assistant 外掛「設定」頁相同：管理員帳號、管理員密碼、對外網址（base_url）、MCP 對外網址與功能旗標；外掛的 `env_vars` 沒有對應項目。頁面不保存任何值，讀取與套用都交給該套件的 `scripts/settings.py`：服務管理 helper 以服務擁有者身分執行 `~/.config/omnigent/package-dir` 記錄的套件目錄（由套件的 `scripts/install.sh` 寫入）裡的這支程式，參數固定；新密碼只經由標準輸入傳遞，不會出現在命令列、稽核紀錄或頁面以外的地方。套件版本太舊、沒有這支程式時，頁面會請使用者先更新套件並執行一次安裝或升級。
+使用者帳號安裝的 Omnigent（Woow_podman_omnigent_package）在「設定」頁另有「Omnigent 設定」，項目與 WOOW Home Assistant 外掛「設定」頁相同：管理員帳號、管理員密碼、對外網址（base_url）、MCP 對外網址與功能旗標；外掛的 `env_vars` 沒有對應項目。頁面不保存任何值，讀取與套用都交給該套件的 `scripts/settings.py`：服務管理 helper 以服務擁有者身分執行 `~/.config/omnigent/package-dir` 記錄的套件目錄（由套件的 `scripts/install.sh` 寫入）裡的這支程式，參數固定；新密碼只經由標準輸入傳遞，不會出現在命令列、稽核紀錄或頁面以外的地方。套件 0.21.0-4 以前的版本沒有這支程式，頁面會請使用者先更新套件並執行一次安裝或升級。
 
 「儲存並套用」只送出有變更的項目。套件先把新密碼存進 podman secret，再以使用者 systemd 的暫時服務在背景執行 `scripts/install.sh --set …`，所以關閉瀏覽器不會中斷套用；頁面每 3 秒回報進度，結束後顯示結果與失敗時的安裝紀錄，失敗或中斷的套用可以按「重新套用」。密碼採「後改的為準」：在 Omnigent 內改過的密碼會保留，頁面會說明，且不能顯示（Omnigent 只存雜湊）；要從這裡重設，輸入新密碼即可，與之前相同也會套用。改密碼會讓該帳號原本的登入失效；改帳號名稱會建立新的管理員，原本的管理員帳號不會被刪除。「顯示目前密碼」只在保存的密碼仍是帳號密碼時可用，顯示 60 秒或到頁面重新整理為止。helper 會記錄每次套用與顯示密碼的操作，只記欄位名稱。

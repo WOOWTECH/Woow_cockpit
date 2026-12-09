@@ -188,6 +188,15 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.09.1：Omnigent 設定頁
+
+「工具 → 應用軟體 → Omnigent → 設定」可以查看與修改 Omnigent 本身的設定，項目和 WOOW Home Assistant 外掛「設定」頁相同：管理員帳號、管理員密碼、對外網址、MCP 對外網址、功能旗標（PR #30）。其他應用的「設定」頁沒有改變。
+
+- 需要 Omnigent Podman 套件 0.21.0-4（Woow_podman_omnigent_package）。套件較舊的裝置會顯示「這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。」，其他功能照常。
+- 密碼採「後改的為準」：在 Omnigent 裡改過的密碼不會被蓋回去，與外掛 0.1.29 相同。儲存前列出要改的項目並確認；套用在背景進行，頁面顯示進度，失敗或中斷可以「重新套用」。細節見 [apps-catalog/README.md](../apps-catalog/README.md)。
+- 驗證：CI 的單元測試與兩個品牌安裝後的畫面測試（含 `tests/apps-omnigent-settings.mjs`）；本機用真的 Omnigent 伺服器 0.21.0、0.23.0 從瀏覽器完整操作（各 11 項，每次改密碼都用登入確認）；套件端在 GitHub 以真的 Podman（amd64／arm64 × Pi 資料獨立／共用）實際改密碼、等背景套用完成，再用新密碼登入。還沒有在實際裝置上安裝驗收；外掛的 `env_vars`（自訂環境變數）沒有對應項目。
+- 這一版也包含 2026.11.28.1 之後合併的：Apporo 入口在共同後端已先更新時也能安全升級，回退時保留升級前已存在的新版共同後端（PR #27）；部署 Pi Agent 入口必須明確選 Cloudflare 或 VPN，既有服務不會因拉取新程式碼就被切換（見 [deployment.md](deployment.md)）。
+
 ## 2026.11.28.1：從 Home Assistant 備份匯入全部十個服務
 
 2026.11.19.x 只能匯入 Odoo、n8n。這一版把匯入擴大到這台以 Podman 部署、在 HA 也有對應 add-on 的十個服務：EMQX、Odoo、n8n、Nextcloud、Omnigent、LiteLLM、Hermes、Headscale、OpenDesign、code-server。並照負責人的方向（2026-11-25），讓體驗和「把 HAOS 備份還原到另一台 HAOS」一致：HAOS 不會擋的地方不擋，需要注意的事改成列出清單、確認一次後繼續。
