@@ -2,3 +2,4 @@
 # engine only together with a new line here (tests/test_app_settings.py checks it); packages pin the same pair.
 2.0.0  306a77619b42ad56b55187d3ad8e1c38a3f8798f2c86e4b0191b48d74dde0c6c
 2.0.1  ababc5b1831f264f85ff916592e119a922e6016a6ec5eee2c84cd2df1d8adff8
+2.0.2  49c82a84629b1a7680e39255a2cf834c35451d9f8f536c2e1964fefe59ce376d
