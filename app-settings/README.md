@@ -167,6 +167,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
     --description="Apply <app> settings (<id>)" -- /usr/bin/python3 -I <套件>/scripts/lib/woow_app_settings.py run
   ```
   背景作業：有 install 項目就先執行安裝程式；再對 runtime 項目宣告、主機上已載入且**正在執行**的服務做 `systemctl --user try-restart`（維護動作的 `restart` 清單也一樣），並確認沒有進入 failed。使用者停止的應用不會被啟動（引擎從不 `start`／`restart`），下次啟動時才讀到新值。同一次套用同時有 install 與 runtime 項目時，順序固定是「安裝程式 → try-restart runtime 服務」；安裝程式自己也可能重新啟動同一個服務，所以這種少見情況下服務會重新啟動兩次，這是接受的取捨。
+- 背景作業執行安裝程式與維護動作時，環境變數 `WOOW_SETTINGS_CHANGES` 是這次作業處理的設定鍵，以逗號分隔（例如 `login_server,hostname`；維護動作為空字串）。套件的安裝包裝可以據此決定額外參數，例如 Tailscale 只在身分欄位（已列在 `confirm` 而通過檢查）有變更時才加 `--allow-identity-change`。這個值只來自已通過驗證的變更，不要拿它當權限依據之外的用途，也不要用它重新讀取值（值一律從 env 檔或 secret 讀）。
 - 無法啟動背景作業時（`start-failed`）新值已經存好，`{}` 可以再試。
 
 ### 錯誤碼
