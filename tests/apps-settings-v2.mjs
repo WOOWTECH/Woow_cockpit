@@ -49,13 +49,13 @@ function fakeCockpit(){
   const n8nGet=()=>{const fx=window.fx;
     if(!fx.hold&&['queued','running'].includes(fx.apply.state)&&++fx.polls>=2)fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-09T10:16:30+0800'};
     else if(!fx.hold&&fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:stamp(Date.now()),log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
-    return {ok:true,schema:2,engine:'2.0.0',app:'n8n',title:'n8n',package_version:'2.43.6',installed:true,fields,values:JSON.parse(JSON.stringify(fx.values)),actions,
+    return {ok:true,schema:2,engine:'2.0.2',app:'n8n',title:'n8n',package_version:'2.43.6',installed:true,fields,values:JSON.parse(JSON.stringify(fx.values)),actions,
       apply:fx.apply,docs:{guide:'README.zh-TW.md',changelog:'CHANGELOG.md',homepage:'https://github.com/WOOWTECH/Woow_podman_n8n'},...(fx.problems?{problems:fx.problems}:{})};};
   const boot=id=>({'woowtechbot.service':{boot_target:'default.target',linger:false,starts_at_boot:false,restart:'always',restart_sec:'10s',restarts:3},
     'woow-tailscale.service':{boot_target:'',linger:true,starts_at_boot:false,restart:'on-failure',restart_sec:'5s',restarts:0}}[id]||{boot_target:'default.target',linger:true,starts_at_boot:true,restart:'always',restart_sec:'10s',restarts:0});
   const answer=(argv,input)=>{const [,cmd,scope,id,arg]=argv;const fx=window.fx;
-    if(cmd==='scopes')return {scopes:[{id:'user:alice',owner:'alice',uid:1042}]};
-    if(cmd==='inventory')return {scope,owner:'alice',services:units,containers:[],warnings:[]};
+    if(cmd==='scopes')return {scopes:[{id:'user:alice',owner:'alice',uid:1042},...(window.twoOwners?[{id:'user:bob',owner:'bob',uid:1043}]:[])]};
+    if(cmd==='inventory')return {scope,owner:scope.slice(5),services:scope==='user:bob'?units.filter(u=>u.id.startsWith('n8n')):units,containers:[],warnings:[]};
     if(cmd==='app-links-get')return window.savedLinks||{internal:'',external:''};
     if(cmd==='app-links-set'){window.savedLinks={internal:argv[4],external:argv[5]};return window.savedLinks;}
     if(cmd==='logs')return {logs:''};
@@ -70,7 +70,8 @@ function fakeCockpit(){
       if(id==='omnigent-server.service')return {ok:true,schema:1,package_version:'0.21.0-3',settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:''},info:{},admin:{ok:true,username:'admin',password:'current'},apply:{state:'idle'}};
       return {ok:true,schema:2,app:'woow-code-server',title:'code-server',package_version:'4.139.1-12',installed:true,fields:[],values:{},actions:[],apply:{state:'idle'},docs:{}};}
     if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;return r;}
-      if(!Object.keys(request).length){fx.apply={...fx.apply,state:'queued',finished_at:undefined};fx.polls=0;return {ok:true,started:true,id:'again',again:true,changes:fx.apply.changes||[]};}
+      if(!request.set&&!request.clear){fx.apply={...fx.apply,state:'queued',finished_at:undefined};fx.polls=0;
+        return {ok:true,started:true,id:'again',again:true,changes:fx.apply.changes||[],...(fx.apply.kind==='action'?{action:fx.apply.action}:{})};}
       for(const [k,v] of Object.entries(request.set||{}))fx.values[k]=k==='smtp_password'?{set:true}:v;
       for(const k of request.clear||[])fx.values[k]={set:false};
       const changes=[...Object.keys(request.set||{}),...(request.clear||[])];fx.apply={state:'queued',kind:'settings',changes};fx.polls=0;
@@ -111,8 +112,11 @@ try{
   assert.match(await card('Tailscale').locator('.icon').getAttribute('title'),/VPN/);
   assert.equal(await p.locator('#other-cards .card').count(),0);
 
+  // Every app names its account: the card, the page, the form (alice's n8n and bob's n8n are two apps).
+  assert.equal(await card('n8n').locator('.card-owner').textContent(),'帳號 alice');
   // Info: version with a changelog link, resource usage from two samples, start-up and restart behaviour.
   await card('n8n').click();
+  assert.equal(await p.locator('#detail .detail-title .detail-owner').textContent(),'帳號 alice');
   const panel=p.locator('#detail .panel');
   await panel.locator('.version-row').getByText('2.43.6').waitFor();
   const usage=p.getByRole('region',{name:'資源用量'}),boot=p.getByRole('region',{name:'開機與當機'});
@@ -178,8 +182,10 @@ try{
 
   // Settings: the form the package declares.
   await tab('設定');
-  const form=p.getByRole('region',{name:'n8n 設定'});
+  const form=p.getByRole('region',{name:'n8n 設定（帳號 alice）'});
   await form.locator('#setting-timezone').waitFor();
+  await form.getByRole('heading',{name:'n8n 設定（帳號 alice）'}).waitFor();
+  await form.getByText('這張表單的項目、說明文字與套用程式都來自帳號 alice 安裝的應用套件，並以這個帳號的身分執行。').waitFor();
   assert.equal(await form.locator('#setting-timezone').inputValue(),'Asia/Taipei');
   assert.equal(await form.locator('#setting-log_level').inputValue(),'info');
   await form.getByText('<b>error</b> 到 debug。').waitFor();
@@ -251,6 +257,7 @@ try{
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText(/正在套用/).waitFor();
   const question=dialogs.at(-1);
+  assert(question.startsWith('確定要套用「n8n」（帳號 alice）的設定？'),question);
   for(const line of ['・時區：Asia/Taipei（台北） → UTC（世界協調時間）','・記錄等級：info → debug','・SMTP 主機：（空白） → smtp.example.com','・SMTP 使用 SSL：開啟 → 關閉',
     '・SMTP 密碼：設定新的值','・自訂環境變數：1 筆 → 2 筆','請確認以下變更的影響：\n・SMTP 主機：改了之後通知信會改由新主機寄出。','重新執行安裝程式，並重新啟動 n8n.service'])assert(question.includes(line),`confirmation shows: ${line}\n${question}`);
   assert(!question.includes('Typed-Secret-9'));
@@ -295,7 +302,28 @@ try{
   await shot('app-settings-failed-1280.png');
   await form.getByRole('button',{name:'重新套用'}).click();
   assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
+  assert(dialogs.at(-1).startsWith('確定要重新套用「n8n」（帳號 alice）上次沒有完成的「時區」？'),dialogs.at(-1));
+  assert(!dialogs.at(-1).includes('請再次確認'),'a run without questions asks none');
   await form.getByText(/上次套用（.*）已完成：時區。/).waitFor({timeout:20000});
+  // A run that changed a confirm_change field asks its question again and answers it with {"confirm": true}.
+  await fx(()=>{window.fx.apply={state:'failed',kind:'settings',code:'restart-failed',finished_at:'2026-12-09T10:21:00+0800',changes:['smtp_host']};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'重新套用'}).click();
+  assert(dialogs.at(-1).includes('請再次確認：\n・SMTP 主機：改了之後通知信會改由新主機寄出。'),dialogs.at(-1));
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
+  await form.getByText(/上次套用（.*）已完成：SMTP 主機。/).waitFor({timeout:20000});
+  // A refusal after part of an apply was stored: the package's account of it, and the recorded run to apply it.
+  const getsBefore=await count('app-settings-get');
+  await fx(()=>{window.fx.next={ok:false,code:'partial',field:'smtp_host',message:'已保存「SMTP 密碼」；「SMTP 主機」沒有保存：~/.config/n8n/n8n.env 在套用時被其他程式修改了，這個檔案沒有被改寫；請重新讀取設定後再試。已保存的值要按「重新套用」才會生效。'};
+    window.fx.apply={state:'failed',kind:'settings',code:'partial',finished_at:'2026-12-09T10:22:00+0800',changes:['smtp_password']};});
+  await form.locator('#setting-smtp_host').fill('smtp2.example.com');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText(/已保存「SMTP 密碼」；「SMTP 主機」沒有保存/).waitFor();
+  await form.getByText('「n8n」（帳號 alice）：上次套用「SMTP 密碼」（2026/12/09 10:22）失敗：只保存了一部分。').waitFor();
+  assert(await count('app-settings-get')>getsBefore,'the page reads the recorded run again');
+  await form.getByRole('button',{name:'重新套用'}).click();
+  await form.getByText(/上次套用（.*）已完成：SMTP 密碼。/).waitFor({timeout:20000});
+  await form.locator('#setting-smtp_host').fill('smtp.example.com');
 
   // A maintenance action: its own confirmation, {"confirm": true} on stdin, followed like an apply.
   await form.getByRole('button',{name:'清除 Redis 快取'}).click();
@@ -304,6 +332,21 @@ try{
   assert.deepEqual((await fx(()=>window.calls.filter(c=>c[1]==='app-settings-action').at(-1))).slice(1),['app-settings-action','user:alice','n8n.service','clear-redis']);
   assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
   await form.getByText(/維護動作「清除 Redis 快取」已完成/).waitFor({timeout:20000});
+  assert(dialogs.at(-1).startsWith('「n8n」（帳號 alice）：「清除 Redis 快取」'),dialogs.at(-1));
+  await fx(()=>{window.fx.apply={state:'failed',kind:'action',action:'clear-redis',code:'action-failed',exit_code:4,finished_at:'2026-12-09T10:23:00+0800',changes:[]};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'再執行一次'}).click();
+  assert(dialogs.at(-1).startsWith('確定要對「n8n」（帳號 alice）再執行一次維護動作「清除 Redis 快取」？'),dialogs.at(-1));
+  assert(dialogs.at(-1).includes('請再次確認：\n會清空所有尚未執行的佇列工作。'),dialogs.at(-1));
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
+  await form.getByText(/維護動作「清除 Redis 快取」已完成/).waitFor({timeout:20000});
+  // podman could not say whether the secret is set: neither 已設定 nor 未設定.
+  await fx(()=>{window.fx.values.smtp_password={set:false};window.fx.problems={smtp_password:'secret-unknown'};window.fx.apply={state:'idle'};});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByText('暫時無法確認這個值是否已設定。').waitFor();
+  assert.equal(await secretState(),'無法確認');
+  assert.equal(await password.getAttribute('placeholder'),'無法確認是否已設定；留空表示不變更');
+  await fx(()=>{window.fx.values.smtp_password={set:true};window.fx.problems=undefined;});
 
   // A value in the env file that is not an option stays visible and is explained.
   await fx(()=>{window.fx.values.log_level='verbose';window.fx.problems={log_level:'not-an-option'};window.fx.apply={state:'idle'};});
@@ -329,6 +372,7 @@ try{
   assert.deepEqual(await fx(n=>window.calls.filter(c=>c[1]==='action').slice(n).map(c=>[c[3],c[4]]),before),
     [['n8n.service','stop'],['n8n-postgres.service','stop'],['n8n-postgres.service','start'],['n8n.service','start']]);
   assert(dialogs.at(-1).includes('將依序停止：\n・n8n.service\n・n8n-postgres.service\n\n再依序啟動：\n・n8n-postgres.service\n・n8n.service'),dialogs.at(-1));
+  assert(dialogs.at(-1).startsWith('確定要重新啟動「n8n」（帳號 alice）整組應用？'),dialogs.at(-1));
 
   // A stopped app: install-mode settings re-run install.sh, which starts it again, and the page says so first.
   await p.getByRole('button',{name:'停止整組',exact:true}).click();
@@ -401,6 +445,31 @@ try{
   await shot('app-settings-dark-1280.png');
   await p.setViewportSize({width:390,height:900});await shot('app-settings-dark-390.png');
   assert.deepEqual(errors,[]);
+
+  // Two accounts with an n8n each: the cards, the page, the form and every confirmation say whose n8n it is, and the
+  // change goes to that account's scope.
+  const r=await context.newPage();
+  const rErrors=[],rDialogs=[];r.on('pageerror',e=>rErrors.push(e.message));r.on('dialog',d=>{rDialogs.push(d.message());d.accept();});
+  await r.addInitScript(()=>{window.twoOwners=true;});
+  await r.addInitScript(fakeCockpit);
+  await r.goto(url);
+  const both=r.locator('#cards .card').filter({has:r.getByRole('heading',{name:'n8n',exact:true})});
+  await both.nth(1).waitFor();
+  assert.deepEqual(await both.locator('.card-owner').allTextContents(),['帳號 alice','帳號 bob']);
+  await both.filter({hasText:'帳號 bob'}).click();
+  assert.equal(await r.locator('#detail .detail-title .detail-owner').textContent(),'帳號 bob');
+  await r.getByRole('button',{name:'重新啟動整組',exact:true}).click();
+  await r.waitForFunction(()=>window.calls.filter(c=>c[1]==='action'&&c[2]==='user:bob').length>=4);
+  assert(rDialogs.at(-1).startsWith('確定要重新啟動「n8n」（帳號 bob）整組應用？'),rDialogs.at(-1));
+  await r.getByRole('button',{name:'設定',exact:true}).click();
+  const bobForm=r.getByRole('region',{name:'n8n 設定（帳號 bob）'});
+  await bobForm.locator('#setting-smtp_port').fill('587');
+  await bobForm.getByRole('button',{name:'儲存並套用'}).click();
+  await bobForm.getByText(/「n8n」（帳號 bob）：(正在套用|上次套用)/).first().waitFor();
+  assert(rDialogs.at(-1).startsWith('確定要套用「n8n」（帳號 bob）的設定？'),rDialogs.at(-1));
+  assert.deepEqual((await r.evaluate(()=>window.calls.filter(c=>c[1]==='app-settings-apply').at(-1))).slice(1,4),['app-settings-apply','user:bob','n8n.service']);
+  assert.deepEqual(rErrors,[]);
+  await r.close();
 
   // Resource usage on a controlled clock: a second sample after 3 s, then one every 30 s only while the tab is shown.
   const q=await context.newPage();

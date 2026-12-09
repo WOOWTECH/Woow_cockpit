@@ -37,9 +37,14 @@ window.woowPackageSettings = (() => {
   };
   const FAILURES = {
     'install-failed': '安裝程式停止了', 'action-failed': '維護動作的程式停止了', 'restart-failed': '服務沒有成功重新啟動',
-    timeout: '沒有在時間內完成', 'start-failed': '無法啟動背景套用', 'unknown-action': '這個維護動作已不在目前的套件版本裡'
+    timeout: '沒有在時間內完成', 'start-failed': '無法啟動背景套用', 'unknown-action': '這個維護動作已不在目前的套件版本裡',
+    partial: '只保存了一部分'
   };
   const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  // The app and the account it belongs to (stacks.js): alice's n8n and bob's n8n are told apart in every heading,
+  // confirmation and result.
+  const who = app => window.woowStacks?.who?.(app) || `「${app?.name ?? ''}」`;
+  const owner = app => window.woowStacks?.owner?.(app) || '';
   const states = new Map();
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
@@ -225,7 +230,7 @@ window.woowPackageSettings = (() => {
     else if (restart.length && stopped(s.app)) effect = '應用目前已停止，套用後不會被啟動；新的值在下次啟動時生效。';
     else if (restart.length) effect = `套用會在背景重新啟動 ${restart.join('、')}；期間應用可能暫時無法使用。`;
     else effect = '套用會在背景執行。';
-    return `確定要套用「${s.app.name}」設定？\n\n${lines.join('\n')}${notes.length ? `\n\n請確認以下變更的影響：\n${notes.join('\n')}` : ''}\n\n${effect}`;
+    return `確定要套用${who(s.app)}的設定？\n\n${lines.join('\n')}${notes.length ? `\n\n請確認以下變更的影響：\n${notes.join('\n')}` : ''}\n\n${effect}`;
   }
 
   // Follows a background apply or action until it ends, with the form locked; stops when the page is left and starts
@@ -253,7 +258,7 @@ window.woowPackageSettings = (() => {
     s.draft = {}; s.clear = new Set(); s.pollStarted = 0;
     if (result.started === false) {
       s.applying = false;
-      s.notice = '已保存；套件第一次安裝時會使用這些值。';
+      s.notice = `${who(app)}：已保存；套件第一次安裝時會使用這些值。`;
       await load(app, true);
       paint(app);
       return;
@@ -280,12 +285,14 @@ window.woowPackageSettings = (() => {
       if (!result.ok) {
         s.applying = false;
         refuse(s, result.field, result.message || (args ? '維護動作沒有執行。' : '設定沒有套用。'));
+        // partial: part of it was stored and recorded for 重新套用; confirm-required: the questions may have changed.
+        if (['partial', 'confirm-required'].includes(result.code)) await load(app, true);
         paint(app); return;
       }
       const action = args ? args[3] : result.action;  // {} runs the last failed apply or action again
       await started(app, result, action ? { state: 'queued', kind: 'action', action, changes: [] }
         : { state: 'queued', kind: 'settings', changes: result.changes || [] });
-    } catch (e) { s.applying = false; s.notice = (args ? '維護動作沒有執行：' : '設定沒有套用：') + e.message; paint(app); }
+    } catch (e) { s.applying = false; s.notice = `${who(app)}${args ? '的維護動作沒有執行：' : '的設定沒有套用：'}${e.message}`; paint(app); }
   }
 
   // A refusal (the page's own check or the package's) is shown under its field next to the field's description, and
@@ -310,7 +317,7 @@ window.woowPackageSettings = (() => {
   function runAction(app, action) {
     const s = stateOf(app);
     if (s.applying || running(s)) return;
-    const question = action.confirm ? `「${action.label}」\n\n${action.confirm}` : `確定要執行「${action.label}」？`;
+    const question = action.confirm ? `${who(app)}：「${action.label}」\n\n${action.confirm}` : `確定要對${who(app)}執行「${action.label}」？`;
     submit(app, action.confirm ? { confirm: true } : {}, question, ['app-settings-action', app.scope, app.main.id, action.id]);
   }
 
@@ -354,8 +361,8 @@ window.woowPackageSettings = (() => {
     }
     if (f.type === 'password') {
       field.autocomplete = 'new-password';
-      const set = value && typeof value === 'object' && value.set === true;
-      field.placeholder = s.clear.has(f.key) ? '將清除' : set ? '已設定；留空表示不變更' : '尚未設定';
+      const set = value && typeof value === 'object' && value.set === true, unknown = s.data.problems?.[f.key] === 'secret-unknown';
+      field.placeholder = s.clear.has(f.key) ? '將清除' : unknown ? '無法確認是否已設定；留空表示不變更' : set ? '已設定；留空表示不變更' : '尚未設定';
       field.value = draft || '';
       field.disabled = disabled || s.clear.has(f.key);
     } else {
@@ -408,7 +415,10 @@ window.woowPackageSettings = (() => {
     title.append(document.createTextNode(f.label || f.key), el('span', f.key, 'field-key'));
     if (f.required) title.append(el('span', '必填', 'tag'));
     // A secret is never shown: only whether one is stored (a package placeholder counts as not set).
-    if (f.type === 'password') title.append(el('span', clearing ? '將清除' : stored ? '已設定' : '未設定', stored && !clearing ? 'tag' : 'tag tag-unset'));
+    // podman could not say (secret-unknown): neither set nor unset.
+    const unknown = f.type === 'password' && problem === 'secret-unknown' && !clearing;
+    if (f.type === 'password') title.append(el('span', clearing ? '將清除' : unknown ? '無法確認' : stored ? '已設定' : '未設定',
+      unknown ? 'tag tag-unknown' : stored && !clearing ? 'tag' : 'tag tag-unset'));
     const control = input(s, f, busy, id), described = [];
     block.append(title, control);
     if (s.invalid === f.key && s.fieldError) {
@@ -488,21 +498,28 @@ window.woowPackageSettings = (() => {
     if (running(s)) {
       const since = startedAt(a);
       const seconds = Number.isFinite(since) ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
-      box.append(el('p', `正在${isAction ? '執行' : '套用'}${what}…${seconds ? `（已經過 ${duration(seconds)}）` : ''}`, 'progress'));
+      box.append(el('p', `${who(app)}：正在${isAction ? '執行' : '套用'}${what}…${seconds ? `（已經過 ${duration(seconds)}）` : ''}`, 'progress'));
       if (a.install === true) box.append(el('p', '這次套用會重新執行安裝程式，可能要數分鐘到十幾分鐘。設定在完成前不能變更；可以離開這個頁面，套用會在背景繼續。', 'muted'));
       if (tail.length) box.append(el('pre', tail.slice(-12).join('\n'), 'log-tail'));
     } else if (a.state === 'succeeded') {
-      box.append(el('p', isAction ? `${what}已完成${time ? `（${time}）` : ''}。` : `上次套用${time ? `（${time}）` : ''}已完成${fields ? `：${fields}` : ''}。`, 'ok'));
+      box.append(el('p', `${who(app)}：` + (isAction ? `${what}已完成${time ? `（${time}）` : ''}。` : `上次套用${time ? `（${time}）` : ''}已完成${fields ? `：${fields}` : ''}。`), 'ok'));
     } else if (a.state === 'failed' || a.state === 'interrupted') {
       box.classList.add('failed');
       const why = FAILURES[a.code] || '發生錯誤';
-      box.append(el('p', a.state === 'interrupted'
+      box.append(el('p', `${who(app)}：` + (a.state === 'interrupted'
         ? `上次${isAction ? '執行' : '套用'}${what}中斷了（例如主機重新開機），可能只完成了一部分。`
-        : `上次${isAction ? '執行' : '套用'}${what}${time ? `（${time}）` : ''}失敗：${why}${typeof a.exit_code === 'number' ? `（結束碼 ${a.exit_code}）` : ''}。`, 'bad'));
+        : `上次${isAction ? '執行' : '套用'}${what}${time ? `（${time}）` : ''}失敗：${why}${typeof a.exit_code === 'number' ? `（結束碼 ${a.exit_code}）` : ''}。`), 'bad'));
       if (a.error) box.append(el('p', String(a.error), 'apply-error'));
       if (tail.length) box.append(el('p', '最後的紀錄：', 'muted'), el('pre', tail.slice(-40).join('\n'), 'log-tail'));
-      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => submit(app, {},
-        isAction ? `確定要再執行一次${what}？` : '確定要重新套用上次沒有完成的設定？'));
+      // The run's questions are asked again (the package refuses a replay without them): the confirm_change of the
+      // fields it changes, or the action's confirm; answered, the replay sends {"confirm": true}.
+      const action = isAction ? (Array.isArray(s.data.actions) ? s.data.actions : []).find(item => item?.id === a.action) : null;
+      const questions = isAction ? (action?.confirm ? [action.confirm] : [])
+        : (Array.isArray(a.changes) ? a.changes : []).map(name => fieldsOf(s).find(f => f.key === name))
+          .filter(f => f?.confirm_change).map(f => `・${f.label || f.key}：${f.confirm_change}`);
+      const question = (isAction ? `確定要對${who(app)}再執行一次${what}？` : `確定要重新套用${who(app)}上次沒有完成的${what}？`)
+        + (questions.length ? `\n\n請再次確認：\n${questions.join('\n')}` : '');
+      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => submit(app, questions.length ? { confirm: true } : {}, question));
       again.disabled = busy;
       box.append(again);
     }
@@ -512,8 +529,9 @@ window.woowPackageSettings = (() => {
   function paint(app) {
     const s = stateOf(app), section = s.section;
     if (!section?.isConnected) return;
-    section.replaceChildren(el('h3', `${app.name} 設定`),
-      el('p', '與 Home Assistant 外掛「設定」頁相同的項目，由應用套件保存與套用。按「儲存並套用」後在背景執行，需要時會重新啟動服務或重新執行安裝程式。', 'muted'));
+    section.replaceChildren(el('h3', `${app.name} 設定（${owner(app)}）`),
+      el('p', '與 Home Assistant 外掛「設定」頁相同的項目，由應用套件保存與套用。按「儲存並套用」後在背景執行，需要時會重新啟動服務或重新執行安裝程式。', 'muted'),
+      el('p', `這張表單的項目、說明文字與套用程式都來自${owner(app)} 安裝的應用套件，並以這個帳號的身分執行。`, 'settings-owner'));
     if (!s.data) {
       section.append(el('p', s.loading ? '正在讀取設定…' : s.error || '無法讀取設定。', s.loading ? 'muted' : 'bad'));
       if (!s.loading) section.append(button('重新讀取', 'action', () => { s.error = ''; load(app, true).then(() => paint(app)); paint(app); }));
@@ -586,7 +604,7 @@ window.woowPackageSettings = (() => {
 
   function mount(holder, app, s) {
     s.section = el('section', undefined, 'app-settings-section');
-    s.section.setAttribute('aria-label', `${app.name} 設定`);
+    s.section.setAttribute('aria-label', `${app.name} 設定（${owner(app)}）`);
     holder.append(s.section);
     // Back on the tab while an apply runs: ask again soon, then calmly.
     const follow = () => { if (running(s) && !s.timer) { s.pollStarted = 0; schedule(app); } };

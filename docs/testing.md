@@ -23,7 +23,7 @@ CI 不部署真實 Ubuntu 服務、不登入參考主機、不測試完整災難
 
 ## 服務管理測試
 
-`tests/test_services.py` 以模擬指令結果驗證權限、固定指令參數、使用者身分、日誌範圍、輸出過濾、停止中的 Quadlet、錯誤／逾時、並行鎖定及失敗狀態。未命名模板會讓 systemctl 的批次 show 提前結束，因此有專門的回歸案例，避免後方服務被漏列。此檔 32 項（服務管理 11、應用連結 2，其餘 19 項是下方「應用軟體頁測試」的 helper 指令）；安裝器的 `tests/test_manage.py` 另有 84 項（已含備份套件的安裝測試）。
+`tests/test_services.py` 以模擬指令結果驗證權限、固定指令參數、使用者身分、日誌範圍、輸出過濾、停止中的 Quadlet、錯誤／逾時、並行鎖定及失敗狀態。未命名模板會讓 systemctl 的批次 show 提前結束，因此有專門的回歸案例，避免後方服務被漏列。此檔 43 項（服務管理 11、應用連結 2，其餘 30 項是下方「應用軟體頁測試」的 helper 指令）；安裝器的 `tests/test_manage.py` 另有 84 項（已含備份套件的安裝測試）。
 
 `tests/services-ui.mjs` 提供本機 Cockpit API fixture，測試9個行為：未授權資料隔離、停止服務與分頁、確認／取消、stdout錯誤、關鍵服務保護、日誌文字安全、擁有者導覽、桌面／手機版面，以及斷線後重新連線而不重送操作。它不執行真實主機操作；與圖集測試同由 `npm test` 執行。
 
@@ -35,9 +35,9 @@ CI 不部署真實 Ubuntu 服務、不登入參考主機、不測試完整災難
 
 「工具 → 應用軟體」（[apps-catalog/README.md](../apps-catalog/README.md)）的測試分兩層：不需要瀏覽器的單元與來源檢查（前兩項），以及瀏覽器測試；都不碰真實主機。
 
-- `tests/test_services.py` 的 helper 指令（外部指令全部模擬，未預期的指令直接讓測試失敗）：Omnigent 協定 1（4 項，PR #30）；協定 2 的 `app-settings-get`／`apply`／`action`／`doc`（9 項：每個應用都執行自己的套件、密碼值一律改成 `{"set": …}`、apply 先以新讀到的 `get` 檢查鍵名與值的型別及長度、密碼只走標準輸入、稽核只記欄位名稱與動作 id、格式錯誤在執行任何指令前就拒絕、套件拒絕原樣回給頁面、輸出不是一個 JSON 物件或超過上限時視為失敗、文件可到 2 MiB）；真的執行一次套件啟動程式（2 項：讀 `package-dir`、不經過 shell、各種不可用的紀錄都以結束碼 3 回報）；`app-stats`／`app-boot-get`（4 項：只用 `systemctl show`、不讀日誌、元件清單與頁面一致、開機目標最多追三層 target、linger、錯誤名稱與不存在的 `app-boot-set` 在執行指令前就拒絕）。
+- `tests/test_services.py` 的 helper 指令（外部指令全部模擬，未預期的指令直接讓測試失敗）：Omnigent 協定 1（4 項，PR #30）；協定 2 的 `app-settings-get`／`apply`／`action`／`doc`（9 項：每個應用都執行自己的套件、密碼值一律改成 `{"set": …}`、apply 先以新讀到的 `get` 檢查鍵名與值的型別及長度、密碼只走標準輸入、稽核只記欄位名稱與動作 id、格式錯誤在執行任何指令前就拒絕、套件拒絕原樣回給頁面、輸出不是一個 JSON 物件或超過上限時視為失敗、文件可到 2 MiB）；審查後新增 5 項：每次呼叫都在自己的暫時 scope（`systemd-run --scope`、擁有者的 slice、記憶體／程序數／執行時間上限）並在結束與逾時後結束它、巢狀過深／數字過長／NaN／1e400 的輸出視為沒有結果而不是讓 helper 當掉、過大的數字與過深的請求在執行任何指令前就拒絕、套件的拒絕代碼不能偽造稽核紀錄的另一行或另一組 `key=value`、重新執行只接受 `{}` 或 `{"confirm": true}`；真的執行一次套件啟動程式（2 項：讀 `package-dir`、不經過 shell、各種不可用的紀錄都以結束碼 3 回報）；以真的子程序執行 `owner_run`（6 項：輸出與結束碼照傳、有內容時走標準輸入而 `get`／`doc` 是 `/dev/null`、輸出超過上限立刻停止並結束程序、逾時結束指令與它啟動的程序、留下的程序占著輸出也最多再等 2 秒、不讀標準輸入的指令不會卡住而提早關閉輸出的指令會等它結束，以及 `stop_scope` 的指令與失敗時不報錯）；`app-stats`／`app-boot-get`（4 項：只用 `systemctl show`、不讀日誌、元件清單與頁面一致、開機目標最多追三層 target、linger、錯誤名稱與不存在的 `app-boot-set` 在執行指令前就拒絕）。
 - `tests/test_apps_catalog_source.py`（3 項）：`apps-catalog/*.js` 不使用任何 HTML 解析寫入（`innerHTML` 等）、`markdown.js` 只透過 `safeUrl()` 建立 http(s) 連結、`index.html` 載入每個程式且順序正確、瀏覽器測試的檔案清單與 CI 的 `node --check` 涵蓋每個頁面檔案。`tests/stack-plans.mjs`（`node --test`，4 項）測試整組啟停順序與 woowtechbot、Tailscale 分組。
-- 瀏覽器測試（playwright-core，假的 `cockpit.spawn` 模擬 helper 與套件回覆）：`tests/apps-catalog.mjs`（分組、整組啟停、日誌、版面）、`tests/apps-omnigent-settings.mjs`（Omnigent 協定 1 頁面）、`tests/apps-settings-v2.mjs`（四個分頁；通用表單的每種欄位、密碼「已設定／未設定」、可清除與不可清除的密碼、`confirm_change`、安裝後唯讀、`install` 項目的標示與應用停止時的提示、頁面與套件的錯誤顯示在欄位下方並取得焦點、失敗的背景套用在表單上方顯示原因與紀錄、重新套用、維護動作；Markdown 裡的 HTML 區塊整段不顯示、行內 HTML 照文字、`javascript:` 與相對連結不生效，以及刻意構造的大文件轉換不超過 1.5 秒；版本與變更紀錄連結；資源用量兩次取樣後每 30 秒更新、只在分頁顯示時取樣；長時間的套用（以暫停的 Playwright 時鐘：先每 5 秒、15 分鐘後每 30 秒，35 分鐘後仍在追蹤、表單鎖定）；開機與當機卡片；重新啟動整組的順序；woowtechbot、Tailscale 分組；深色與 320／390／768／1440px 無橫向捲動）。CI 經由 `tests/brand-browser.mjs` 對兩個品牌的安裝結果各跑一次。
+- 瀏覽器測試（playwright-core，假的 `cockpit.spawn` 模擬 helper 與套件回覆）：`tests/apps-catalog.mjs`（分組、整組啟停、日誌、版面）、`tests/apps-omnigent-settings.mjs`（Omnigent 協定 1 頁面）、`tests/apps-settings-v2.mjs`（四個分頁；通用表單的每種欄位、密碼「已設定／未設定」、可清除與不可清除的密碼、`confirm_change`、安裝後唯讀、`install` 項目的標示與應用停止時的提示、頁面與套件的錯誤顯示在欄位下方並取得焦點、失敗的背景套用在表單上方顯示原因與紀錄、重新套用（沒有要確認的事時送 `{}`；變更過 `confirm_change` 項目或重跑有確認文字的維護動作時，對話框再列一次確認文字並送 `{"confirm": true}`）、「只保存了一部分」後重新讀取狀態、podman 無法回答時密碼標示「無法確認」、維護動作；卡片、應用頁標題、設定標題與每個確認對話框都寫出帳號，兩個帳號各有一個 n8n 時分得出來、變更送到對的帳號；Markdown 裡的 HTML 區塊整段不顯示、行內 HTML 照文字、`javascript:` 與相對連結不生效，以及刻意構造的大文件轉換不超過 1.5 秒；版本與變更紀錄連結；資源用量兩次取樣後每 30 秒更新、只在分頁顯示時取樣；長時間的套用（以暫停的 Playwright 時鐘：先每 5 秒、15 分鐘後每 30 秒，35 分鐘後仍在追蹤、表單鎖定）；開機與當機卡片；重新啟動整組的順序；woowtechbot、Tailscale 分組；深色與 320／390／768／1440px 無橫向捲動）。CI 經由 `tests/brand-browser.mjs` 對兩個品牌的安裝結果各跑一次。
 
 本機直接執行（不安裝，使用來源目錄；`APPS_UI_SCREENSHOTS=<資料夾>` 會另存截圖）：
 

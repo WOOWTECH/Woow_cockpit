@@ -38,5 +38,13 @@ window.woowStacks = (() => {
     units.forEach(visit);
     return direction==='stop'?ordered.reverse():ordered;
   }
-  return { members, plan };
+  // The Linux account an app belongs to. Two accounts can run the same app (alice's n8n and bob's n8n): every place
+  // that names an app (its card, its page, each confirmation and each result) names its account too.
+  function account(app) {
+    const scope = String(app?.scope || '');
+    return scope.startsWith('user:') ? String(app.owner || scope.slice(5)) : '';
+  }
+  function owner(app) { const name = account(app); return name ? `帳號 ${name}` : '本機系統'; }
+  function who(app) { return `「${app?.name ?? ''}」（${owner(app)}）`; }
+  return { members, plan, account, owner, who };
 })();

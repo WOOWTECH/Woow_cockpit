@@ -45,6 +45,9 @@ window.woowAppSettings = (() => {
     promoted: name => `已把「${name}」設為管理員。`
   };
   const states = new Map();
+  // The app and the account it belongs to (stacks.js), in the heading, every confirmation and every result.
+  const who = app => window.woowStacks?.who?.(app) || `「${app?.name ?? 'Omnigent'}」`;
+  const owner = app => window.woowStacks?.owner?.(app) || '';
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
   function button(text, cls, fn) { const b = el('button', text, cls); b.type = 'button'; b.addEventListener('click', fn); return b; }
@@ -126,7 +129,7 @@ window.woowAppSettings = (() => {
     return out;
   }
 
-  function summary(s, request) {
+  function summary(app, s, request) {
     const show = v => v || '（空白）', lines = [];
     for (const [name, label] of FIELDS) {
       if (!(name in request)) continue;
@@ -134,7 +137,7 @@ window.woowAppSettings = (() => {
     }
     if ('admin_username' in request) lines.push(`　帳號「${request.admin_username}」若不存在，會以${'admin_password' in request ? '新密碼' : '這裡保存的密碼（套用後可按「顯示目前密碼」查看）'}建立為管理員；原本的管理員帳號不受影響。`);
     const restart = ENV_FIELDS.some(n => n in request);
-    return `確定要套用 Omnigent 設定？\n\n${lines.join('\n')}\n\n套用會在背景執行安裝程式${restart ? '，並重新啟動 Omnigent 伺服器（約一分鐘無法使用）' : '，不需要重新啟動服務'}。`;
+    return `確定要套用${who(app)}的設定？\n\n${lines.join('\n')}\n\n套用會在背景執行安裝程式${restart ? '，並重新啟動 Omnigent 伺服器（約一分鐘無法使用）' : '，不需要重新啟動服務'}。`;
   }
 
   async function start(app, ctx, request, question) {
@@ -148,7 +151,7 @@ window.woowAppSettings = (() => {
       s.data = { ...s.data, apply: { state: 'queued', changes: result.changes || [] } };
       paint(app, ctx);
       schedule(app, ctx);
-    } catch (e) { s.applying = false; s.notice = '設定沒有套用：' + e.message; paint(app, ctx); }
+    } catch (e) { s.applying = false; s.notice = `${who(app)}的設定沒有套用：${e.message}`; paint(app, ctx); }
   }
 
   function save(app, ctx) {
@@ -161,7 +164,7 @@ window.woowAppSettings = (() => {
     if (password !== undefined && (password.length < 8 || /[\u0000-\u001f\u007f]/.test(password))) {
       s.invalid = 'admin_password'; s.notice = REFUSALS[password.length < 8 ? 'password-too-short' : 'password-control']; paint(app, ctx); return;
     }
-    start(app, ctx, request, summary(s, request));
+    start(app, ctx, request, summary(app, s, request));
   }
 
   // {}: the package runs a failed or interrupted apply again, or applies the saved settings to the admin account.
@@ -191,7 +194,7 @@ window.woowAppSettings = (() => {
     }[a.password] || '暫時無法確認密碼狀態。'));
     if (['pending', 'missing'].includes(a.password)) {
       const b = button(a.password === 'missing' ? '建立這個管理員帳號' : '把保存的密碼套用到帳號', 'action', () => again(app, ctx,
-        a.password === 'missing' ? `確定要以這裡保存的密碼建立管理員帳號「${name}」？` : `確定要把這裡保存的密碼設給「${name}」？這個帳號原本的登入會全部失效。`));
+        a.password === 'missing' ? `確定要以這裡保存的密碼在${who(app)}建立管理員帳號「${name}」？` : `確定要把這裡保存的密碼設給${who(app)}的「${name}」？這個帳號原本的登入會全部失效。`));
       b.disabled = busy; box.append(b);
     }
     return box;
@@ -204,19 +207,19 @@ window.woowAppSettings = (() => {
     if (running(s)) {
       const since = Date.parse(iso(a.started_at || a.requested_at));
       const seconds = Number.isFinite(since) ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
-      box.append(el('p', `正在套用${fields ? `「${fields}」` : '設定'}…${seconds ? `（已經過 ${seconds} 秒）` : ''}`, 'progress'));
+      box.append(el('p', `${who(app)}：正在套用${fields ? `「${fields}」` : '設定'}…${seconds ? `（已經過 ${seconds} 秒）` : ''}`, 'progress'));
       const last = (a.log_tail || []).filter(Boolean).pop();
       if (last) box.append(el('p', last, 'muted log-line'));
     } else if (a.state === 'succeeded') {
-      box.append(el('p', `上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}已完成${fields ? `：${fields}` : ''}。`, 'ok'));
+      box.append(el('p', `${who(app)}：上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}已完成${fields ? `：${fields}` : ''}。`, 'ok'));
       const admin = a.admin || {}, text = ACTIONS[admin.action]?.(admin.username || s.data.settings.admin_username);
       if (text) box.append(el('p', text, 'muted'));
     } else if (a.state === 'failed' || a.state === 'interrupted') {
-      box.append(el('p', a.state === 'interrupted' ? `上次套用${fields ? `「${fields}」` : ''}中斷了（例如主機重新開機），設定可能只套用了一部分。`
-        : `上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}失敗：${a.code === 'timeout' ? '安裝程式沒有在時間內完成' : a.code === 'start-failed' ? '無法啟動背景套用' : '安裝程式停止了'}。`, 'bad'));
+      box.append(el('p', `${who(app)}：` + (a.state === 'interrupted' ? `上次套用${fields ? `「${fields}」` : ''}中斷了（例如主機重新開機），設定可能只套用了一部分。`
+        : `上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}失敗：${a.code === 'timeout' ? '安裝程式沒有在時間內完成' : a.code === 'start-failed' ? '無法啟動背景套用' : '安裝程式停止了'}。`), 'bad'));
       if (a.admin?.ok && ACTIONS[a.admin.action]) box.append(el('p', '管理員帳號的部分已完成：' + ACTIONS[a.admin.action](a.admin.username || s.data.settings.admin_username), 'muted'));
       if (a.log_tail?.length) { const d = el('details'); d.append(el('summary', '查看安裝紀錄'), el('pre', a.log_tail.join('\n'))); box.append(d); }
-      const b = button('重新套用', 'action', () => again(app, ctx, '確定要重新套用上次沒有完成的設定？'));
+      const b = button('重新套用', 'action', () => again(app, ctx, `確定要重新套用${who(app)}上次沒有完成的設定？`));
       b.disabled = busy; box.append(b);
     }
     return box;
@@ -225,7 +228,7 @@ window.woowAppSettings = (() => {
   function paint(app, ctx) {
     const s = stateOf(app), section = s.section;
     if (!section?.isConnected) return;
-    section.replaceChildren(el('h3', 'Omnigent 設定'),
+    section.replaceChildren(el('h3', `Omnigent 設定（${owner(app)}）`),
       el('p', '與 Home Assistant 外掛「設定」頁相同的項目。按「儲存並套用」後在背景套用，需要時會重新啟動 Omnigent。', 'muted'));
     if (!s.data) {
       section.append(el('p', s.loading ? '正在讀取設定…' : s.error || '無法讀取設定。', s.loading ? 'muted' : 'bad'));
@@ -272,7 +275,7 @@ window.woowAppSettings = (() => {
     const s = stateOf(app);
     s.revealed = ''; clearTimeout(s.revealTimer);
     s.section = el('section', undefined, 'app-settings-section');
-    s.section.setAttribute('aria-label', 'Omnigent 設定');
+    s.section.setAttribute('aria-label', `Omnigent 設定（${owner(app)}）`);
     panel.append(s.section);
     if (!s.data && !s.loading) load(app, ctx);
     else { paint(app, ctx); if (running(s) && !s.timer) schedule(app, ctx); }
