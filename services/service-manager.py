@@ -58,18 +58,46 @@ if not package.startswith('/') or not os.path.isfile(script):
     sys.exit(3)
 os.execv('/usr/bin/python3', ['/usr/bin/python3', '-I', script] + sys.argv[3:])
 '''
+# apply and action: the package's own part of the call (checks, storing the values, starting its background run with
+# systemd-run --user) normally answers within two seconds; past 90 s the call is stopped and its result is unconfirmed
+# (UNCONFIRMED). The background run itself is not part of the call.
 SETTINGS_TIMEOUT = {'get': 120, 'apply': 90, 'show-password': 120, 'action': 90, 'doc': 60}
 SETTINGS_OUTPUT = 256 * 1024
 DOC_OUTPUT = 2 * 1024 * 1024  # a 256 KiB document can grow when escaped into JSON
 SETTINGS_INPUT = 64 * 1024
 # The owner's code runs in a transient scope of its own (systemd-run --scope, as root) in the owner's user-<uid>.slice:
-# the owner's per-user limits apply, its memory and tasks are capped, and the whole tree is killed when the call ends,
-# overruns its time or prints more than the helper reads. runuser starts the command in a session of its own (a PAM
-# session), so a process group of this helper never reaches it; the scope's cgroup reaches everything it started.
-# RuntimeMaxSec ends the scope even when this helper itself is killed.
-SETTINGS_SCOPE = ('MemoryMax=512M', 'MemorySwapMax=0', 'TasksMax=256')
+# the owner's per-user limits apply and its memory and tasks are capped. runuser starts the command in a session of its
+# own (a PAM session), so a process group of this helper never reaches it; the scope's cgroup reaches everything it
+# started. The scope is killed when the call overruns its time, prints more than the helper reads, keeps its output open
+# after the command ended, or this helper fails or is ended (SIGTERM, see on_termination()). After a normal end it is
+# left alone (owner_run() says why). RuntimeMaxSec ends a call's scope when this helper is killed outright; KillSignal=
+# SIGKILL makes that end immediate (by default systemd sends SIGTERM and waits 90 s for a process that ignores it).
+# Memory: the settings engine peaks at about 21 MiB for get and doc; apply and get run podman (secret inspect/create)
+# inside the same scope, which takes a few tens of MiB more. 256 MiB leaves ample room for both and keeps what one
+# hostile call can hold small; SETTINGS_SLOTS bounds how many run at once for one owner.
+SETTINGS_SCOPE = ('MemoryMax=256M', 'MemorySwapMax=0', 'TasksMax=256', 'KillSignal=SIGKILL', 'TimeoutStopSec=5')
 SETTINGS_GRACE = 15   # seconds RuntimeMaxSec adds to the helper's own timeout
 SETTINGS_LINGER = 2   # seconds the output may stay open after the command ended (held by a process it left behind)
+# Settings calls of one owner running at once (the page runs up to three when an app opens: get, guide, changelog), so
+# one owner's package holds at most SETTINGS_SLOTS x MemoryMax (768 MiB) at a time. A further call waits for a free
+# place for up to SETTINGS_SLOT_WAIT seconds, then is refused.
+SETTINGS_SLOTS = 3
+SETTINGS_SLOT_WAIT = 10
+# Every other command the helper runs (systemctl, podman, journalctl, logger; for a user scope as the owner, whose
+# units, containers and journal decide how much they print) is read as it comes too: stdout up to READ_LIMIT (an
+# inventory of a few thousand units; more is refused), the start of stderr up to ERROR_LIMIT (an error shows 1500
+# characters). The journal keeps only its last LOG_TAIL bytes (the page shows the last 100000 characters).
+READ_LIMIT = 4 * 1024 * 1024
+ERROR_LIMIT = 16 * 1024
+LOG_TAIL = 512 * 1024
+# A run id of the engine (20261209-101500-4242), as the page sends it back to say which failed run it replays.
+RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z')
+UNCONFIRMED = {
+    'apply': '結果未確認：套件超過 90 秒沒有回覆，這次套用已被中止，可能已經保存了部分新的值（例如密碼），但背景套用沒有開始。'
+             '請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存或按「重新套用」。',
+    'action': '結果未確認：套件超過 90 秒沒有回覆，這次維護動作已被中止，可能沒有開始。請按「重新讀取設定」查看上次執行的狀態，'
+              '需要時再執行一次。'}
+STALE_RUN = '上次的作業已經不是頁面顯示的那一次（可能已在其他分頁或由其他人重新套用、或有新的作業）；這次沒有執行。已重新讀取狀態，請確認後再操作。'
 OWNER_JSON_DEPTH = 32  # nesting of the owner's answer; a get answer nests 4 deep
 OWNER_JSON_DIGITS = 64  # digits of one number in the owner's answer or the page's request
 MAX_NUMBER = 2 ** 53  # numbers the page (JavaScript) holds exactly; the settings engine refuses larger ones too
@@ -191,14 +219,105 @@ class Scope:
         return self.command('/usr/bin/systemctl', *(['--user'] if self.user else []), *args)
 
 
-def run(command, timeout=20, allow_failure=False):
+def ended(process):
+    """True once the process has ended, without reaping it: until it is reaped its id (and process group id) cannot
+    be given to another process, so killing its group stays safe."""
     try:
-        result = subprocess.run(command, capture_output=True, text=True, env=ENV, timeout=timeout, errors='replace')
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def read_bounded(process, pending, deadline, limit, tail=False, err_limit=0):
+    """What the command prints, read as it comes, while `pending` (its stdin) is written without blocking: at most
+    `limit` bytes of stdout (None as soon as it printed more; with tail, only its last `limit` bytes are kept and
+    reading goes on) and, when stderr is a pipe, its first `err_limit` bytes (the rest is read and dropped).
+    Returns (stdout, stderr, closed) once the command ended and closed its output, or SETTINGS_LINGER seconds after it
+    ended (closed False: a process it left behind holds the output); subprocess.TimeoutExpired at the deadline."""
+    out, err, ended_at = bytearray(), bytearray(), None
+    streams = [stream for stream in (process.stdout, process.stderr) if stream is not None]
+    with selectors.DefaultSelector() as selector:
+        for stream in streams:
+            selector.register(stream, selectors.EVENT_READ)
+        if pending is not None:
+            os.set_blocking(process.stdin.fileno(), False)
+            selector.register(process.stdin, selectors.EVENT_WRITE)
+        while True:
+            now = time.monotonic()
+            if ended_at is None and ended(process):
+                ended_at = now
+            if ended_at is not None and (not streams or now - ended_at >= SETTINGS_LINGER):
+                return bytes(out), bytes(err), not streams
+            if now >= deadline:
+                raise subprocess.TimeoutExpired(process.args, 0)
+            wait = min(0.1, deadline - now)  # the end of the command is polled, the pipes are waited on
+            if not selector.get_map():  # output closed, the command still runs
+                time.sleep(wait)
+                continue
+            for key, _ in selector.select(wait):
+                if key.fileobj is process.stdin:
+                    try:
+                        pending = pending[os.write(process.stdin.fileno(), pending[:65536]):]
+                    except BlockingIOError:
+                        continue
+                    except BrokenPipeError:
+                        pending = pending[:0]  # it does not read its stdin
+                    if not pending:
+                        selector.unregister(process.stdin)
+                        process.stdin.close()
+                    continue
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    streams.remove(key.fileobj)
+                elif key.fileobj is process.stderr:
+                    err += chunk[:max(0, err_limit - len(err))]
+                else:
+                    out += chunk
+                    if len(out) > limit:
+                        if not tail:
+                            return None, bytes(err), False
+                        del out[:len(out) - limit]
+
+
+def execute(command, *, env, timeout, limit, tail=False):
+    """A fixed command with nothing on stdin: subprocess.CompletedProcess with its exit code, stdout (None when it
+    printed more than `limit` bytes; see read_bounded() for tail) and the start of its stderr, both as text. Nothing
+    beyond `limit` bytes of stdout and ERROR_LIMIT bytes of stderr is held in memory. Its process group is killed
+    unless it ended and closed its output: too much output, output held open, the deadline (TimeoutExpired), an error.
+    For a user scope the command is runuser, whose target runs in a session of its own: that one gets EPIPE at its next
+    write once the pipes are closed."""
+    process, closed, out, err = None, False, None, b''
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=env, start_new_session=True)
+        out, err, closed = read_bounded(process, None, time.monotonic() + timeout, limit, tail, ERROR_LIMIT)
+    finally:
+        if process is not None:
+            if not closed:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            for stream in (process.stdout, process.stderr):
+                with contextlib.suppress(OSError):
+                    stream.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+    return subprocess.CompletedProcess(command, process.returncode,
+                                       None if out is None else out.decode('utf-8', errors='replace'),
+                                       err.decode('utf-8', errors='replace'))
+
+
+def run(command, timeout=20, allow_failure=False, limit=READ_LIMIT, tail=False):
+    """The stdout of a fixed command (bounded, see execute()); its stderr is the error when it fails."""
+    try:
+        result = execute(command, env=ENV, timeout=timeout, limit=limit, tail=tail)
     except subprocess.TimeoutExpired:
         raise ServiceError('操作逾時，結果尚未確認；請重新整理狀態後再決定是否重試。') from None
     except OSError as error:
         raise ServiceError(f'無法執行管理工具：{error.strerror}') from None
-    if result.returncode and not allow_failure:
+    if result.stdout is None:
+        raise ServiceError('管理工具的輸出超過上限，已停止讀取；請在主機上檢查這個範圍的服務、容器或日誌是否異常地多或大。')
+    if result.returncode != 0 and not allow_failure:
         raise ServiceError(result.stderr.strip()[:1500] or '系統管理操作失敗。')
     return result.stdout
 
@@ -292,7 +411,8 @@ def logs(scope, name):
     # as the actual owner, just as for systemctl, to preserve journal scope.
     command = scope.command('/usr/bin/journalctl', *(['--user'] if scope.user else []),
                             '--no-pager', '--output=short-iso', '--lines=100', f'--unit={name}')
-    return {'logs': run(command)[-100000:]}
+    # A hundred lines can still be large (an app may log whole payloads): only the end is kept while reading.
+    return {'logs': run(command, limit=LOG_TAIL, tail=True)[-100000:]}
 
 
 def details(scope, name):
@@ -508,15 +628,21 @@ def replay(request):
 
 def settings_request(data):
     """Protocol 2: {"set": {field: value}, "clear": [field], "confirm": [field]}, shape only. A replay (neither set nor
-    clear) answers the questions of the run it replays with "confirm": true."""
+    clear) may name the failed run it replays, {"id": "<run id>"}, as the page showed it; answering that run's
+    questions with "confirm": true needs the id (the package's own confirm: true answers whatever run is the last one,
+    so the helper checks that it is still the one the admin was asked about: app_settings())."""
     bad = ServiceError('設定內容格式不正確。')
-    if set(data) - {'set', 'clear', 'confirm'} or not isinstance(data.get('set', {}), dict):
+    if set(data) - {'set', 'clear', 'confirm', 'id'} or not isinstance(data.get('set', {}), dict):
         raise bad
     if not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in data.get('set', {})):
+        raise bad
+    if 'id' in data and (not replay(data) or not isinstance(data['id'], str) or not RUN_ID.fullmatch(data['id'])):
         raise bad
     for name in ('clear', 'confirm'):
         names = data.get(name, [])
         if name == 'confirm' and names is True and replay(data):
+            if 'id' not in data:
+                raise ServiceError('重新套用要指明是哪一次作業；請重新整理頁面後再試。')
             continue
         if not isinstance(names, list) or len(names) > 64 or len(set(map(str, names))) != len(names) or \
                 not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in names):
@@ -578,90 +704,100 @@ def settings_package(scope, app_id):
     return package
 
 
-def ended(process):
-    """True once the process has ended, without reaping it: until it is reaped its id (and process group id) cannot
-    be given to another process, so killing its group stays safe."""
-    try:
-        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    except ChildProcessError:
-        return True
-
-
-def read_owner(process, pending, deadline, limit):
-    """The stdout of the owner's command, read as it comes and never more than `limit` bytes (None when it printed
-    more), while `pending` (its stdin) is written without blocking. Done when the output is closed and the command
-    ended, or SETTINGS_LINGER seconds after it ended (a process it left holds the output); TimeoutExpired at the
-    deadline."""
-    chunks, size, reading, ended_at = [], 0, True, None
-    with selectors.DefaultSelector() as selector:
-        selector.register(process.stdout, selectors.EVENT_READ)
-        if pending is not None:
-            os.set_blocking(process.stdin.fileno(), False)
-            selector.register(process.stdin, selectors.EVENT_WRITE)
-        while True:
-            now = time.monotonic()
-            if ended_at is None and ended(process):
-                ended_at = now
-            if ended_at is not None and (not reading or now - ended_at >= SETTINGS_LINGER):
-                return b''.join(chunks)
-            if now >= deadline:
-                raise subprocess.TimeoutExpired(process.args, 0)
-            wait = min(0.1, deadline - now)  # the end of the command is polled, the pipes are waited on
-            if not selector.get_map():  # output closed, the command still runs
-                time.sleep(wait)
-                continue
-            for key, _ in selector.select(wait):
-                if key.fileobj is process.stdin:
-                    try:
-                        pending = pending[os.write(process.stdin.fileno(), pending[:65536]):]
-                    except BlockingIOError:
-                        continue
-                    except BrokenPipeError:
-                        pending = pending[:0]  # it does not read its stdin
-                    if not pending:
-                        selector.unregister(process.stdin)
-                        process.stdin.close()
-                    continue
-                chunk = os.read(process.stdout.fileno(), 65536)
-                if not chunk:
-                    selector.unregister(process.stdout)
-                    reading = False
-                    continue
-                size += len(chunk)
-                if size > limit:
-                    return None
-                chunks.append(chunk)
-
-
-def owner_run(command, payload, timeout, limit, stop):
+def owner_run(command, payload, timeout, limit, stop, release):
     """Run the owner's command: (exit code, stdout bytes, or None when it printed more than `limit`). stdin is the
-    payload or /dev/null, stderr is discarded, nothing is buffered beyond `limit`. However it ends (done, too much
-    output, the deadline: subprocess.TimeoutExpired), stop() then kills what is left in its scope and the command's
-    own process group is killed before it is reaped."""
+    payload or /dev/null, stderr is discarded, nothing is buffered beyond `limit`.
+
+    The call is stopped - stop() kills every process in its scope, and the command's own process group is killed
+    before it is reaped - when it overruns its deadline (subprocess.TimeoutExpired), prints more than `limit`, keeps
+    its output open SETTINGS_LINGER seconds after the command ended, or this helper fails or is ended (SIGTERM, see
+    on_termination()). After a normal end (the command ended and closed its output) nothing is killed: release() takes
+    the scope off its deadline and what the command left keeps running in it, as the owner, inside the scope's memory
+    and task limits, until it exits. The trade-off: the first podman command of an owner with no running container
+    starts rootless podman's pause process (it holds the owner's user namespace for all later podman commands) inside
+    the caller; killing it at the end of a call could break the owner's next podman commands. Whatever else a package
+    leaves behind is the owner's own process in the owner's slice, which the owner could start anyway (systemd-run
+    --user); packages must still not rely on it (it dies with the scope when a call is stopped)."""
     pending = memoryview(payload.encode('utf-8')) if payload is not None else None
-    process = subprocess.Popen(command, stdin=subprocess.PIPE if pending is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV, start_new_session=True)
+    process, closed, output = None, False, None
     try:
-        output = read_owner(process, pending, time.monotonic() + timeout, limit)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE if pending is not None else subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV, start_new_session=True)
+        output, _, closed = read_bounded(process, pending, time.monotonic() + timeout, limit)
     finally:
-        stop()
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-        for stream in (process.stdin, process.stdout):
-            if stream is not None:
-                with contextlib.suppress(OSError):
-                    stream.close()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=10)
+        if not closed:
+            stop()  # by the scope's name: also when the scope exists but Popen did not return
+            if process is not None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+        if process is not None:
+            for stream in (process.stdin, process.stdout):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+    if closed:
+        release()
     return process.returncode, output
 
 
 def stop_scope(unit):
-    """SIGKILL to every process left in the scope of a settings call; it is often gone already (nothing was left)."""
+    """SIGKILL to every process left in the scope of a settings call that did not end normally."""
     try:
         run(['/usr/bin/systemctl', 'kill', '--signal=SIGKILL', '--', unit], timeout=15, allow_failure=True)
     except ServiceError:
         pass
+
+
+def release_scope(unit):
+    """After a normal end: systemd's AbandonScope takes the scope off its RuntimeMaxSec deadline and keeps its memory
+    and task limits; the scope ends by itself when its last process exits. Usually it is gone already (the command
+    left nothing), and systemd answers that it is not loaded."""
+    try:
+        run(['/usr/bin/busctl', 'call', 'org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+             'org.freedesktop.systemd1.Manager', 'AbandonScope', 's', unit], timeout=15, allow_failure=True)
+    except ServiceError:
+        pass
+
+
+@contextlib.contextmanager
+def owner_slot(uid):
+    """One of SETTINGS_SLOTS places for a running settings call of this owner: an flock of a root-only file in
+    LOCK_DIR, released when the call (or this helper) ends; never inherited by the owner's command."""
+    LOCK_DIR.mkdir(mode=0o700, exist_ok=True)
+    deadline = time.monotonic() + SETTINGS_SLOT_WAIT
+    while True:
+        for slot in range(SETTINGS_SLOTS):
+            fd = os.open(LOCK_DIR / f'settings-{uid}-{slot}', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                continue
+            try:
+                yield slot
+            finally:
+                os.close(fd)
+            return
+        if time.monotonic() >= deadline:
+            raise ServiceError('這個帳號同時進行中的應用設定操作太多，請稍後再試。')
+        time.sleep(0.2)
+
+
+def on_termination():
+    """SIGTERM or SIGHUP (Cockpit ends the helper when the page closes the channel or stops waiting) becomes
+    SystemExit, so the call being made unwinds: owner_run() kills the scope of a running settings call at once instead
+    of leaving it to RuntimeMaxSec, and an apply or action is audited as unconfirmed. Further signals while that
+    cleanup runs are ignored (with a handler, not SIG_IGN, which the cleanup's own commands would inherit)."""
+    ending = []
+
+    def handler(signum, frame):
+        if not ending:
+            ending.append(signum)
+            raise SystemExit(128 + signum)
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, handler)
 
 
 def settings_command(scope, package, args):
@@ -686,13 +822,19 @@ def owner_answer(output):
     return data if isinstance(data, dict) and isinstance(data.get('ok'), bool) else None
 
 
+class SettingsTimeout(ServiceError):
+    """The owner's command overran its deadline and was stopped."""
+
+
 def run_settings(scope, package, args, payload=None, limit=SETTINGS_OUTPUT):
     """The owner's scripts/settings.py <args>: its last stdout line, one JSON object with a boolean ok."""
     command, unit = settings_command(scope, package, args)
     try:
-        code, output = owner_run(command, payload, SETTINGS_TIMEOUT[args[0]], limit, lambda: stop_scope(unit))
+        with owner_slot(scope.user.pw_uid):
+            code, output = owner_run(command, payload, SETTINGS_TIMEOUT[args[0]], limit, lambda: stop_scope(unit),
+                                     lambda: release_scope(unit))
     except subprocess.TimeoutExpired:
-        raise ServiceError('設定操作逾時，結果尚未確認；請重新整理後確認。') from None
+        raise SettingsTimeout('設定操作逾時，結果尚未確認；請重新整理後確認。') from None
     except OSError as error:
         raise ServiceError(f'無法執行管理工具：{error.strerror}') from None
     if code == 3:
@@ -743,23 +885,52 @@ def app_settings(scope, app_id, verb, raw=None):
         if data is not None:
             request = settings_request(data)
             changed = sorted(request.get('set', {})) + sorted(f'{key}:clear' for key in request.get('clear', []))
-            names = ','.join(changed) or ('again,confirmed' if request.get('confirm') else 'again')
+            again = 'again' + (f':{request["id"]}' if 'id' in request else '')
+            names = ','.join(changed) or (again + ',confirmed' if request.get('confirm') else again)
             confirm = request.get('confirm', [])
-            # A replay ({} or {"confirm": true}) needs no fields; a protocol 1 package refuses any protocol 2 request.
-            if not replay(request) or (confirm and confirm is not True) or app_id in SCHEMA1_APPS:
+            # A replay without an id ({}) needs no fields; a protocol 1 package refuses any protocol 2 request.
+            if not replay(request) or 'id' in request or (confirm and confirm is not True) or app_id in SCHEMA1_APPS:
                 current = run_settings(scope, package, ['get'])  # the fields this package version declares
                 if not current['ok']:
                     audit(scope, app_id, f'settings-apply[{names}]', 'refused:' + audit_code(current.get('code')))
                     return refusal(current)
                 check_request(request, declared_fields(current))
-            payload = json.dumps(request, ensure_ascii=False)
-    data = run_settings(scope, package, [verb], payload)
-    if verb != 'get':
-        outcome = 'started' if data['ok'] else 'refused:' + audit_code(data.get('code'))
-        audit(scope, app_id, f'settings-{verb}' + (f'[{names}]' if names else ''), outcome)
-    if not data['ok']:
-        return refusal(data)
-    return masked(data) if verb == 'get' else data
+                last = current.get('apply') if isinstance(current.get('apply'), dict) else {}
+                shown = last.get('id') == request.get('id') and last.get('state') in ('failed', 'interrupted')
+                if 'id' in request and not shown:
+                    # Another run is the last one now (a second tab or admin replayed it, or a new one failed): the
+                    # questions the admin answered were about the run shown. Not replayed. The package is asked the
+                    # moment after this get; a run that starts and fails within that second is not told apart here
+                    # (the engine would have to take the id, which needs a new engine version).
+                    audit(scope, app_id, f'settings-apply[{names}]', 'refused:stale-run')
+                    return {'ok': False, 'code': 'stale-run', 'field': '', 'message': STALE_RUN}
+            payload = json.dumps({key: value for key, value in request.items() if key != 'id'}, ensure_ascii=False)
+    if verb == 'get':
+        data = run_settings(scope, package, ['get'])
+        return masked(data) if data['ok'] else refusal(data)
+    label = f'settings-{verb}' + (f'[{names}]' if names else '')
+    if verb == 'apply':
+        data = changing(scope, app_id, label, package, ['apply'], payload)
+    else:
+        data = run_settings(scope, package, [verb], payload)
+        audit(scope, app_id, label, 'started' if data['ok'] else 'refused:' + audit_code(data.get('code')))
+    return data if data['ok'] else refusal(data)
+
+
+def changing(scope, app_id, label, package, args, payload):
+    """run_settings for an apply or action, audited with its outcome. Stopped at its deadline (or with this helper),
+    the call may already have changed something (a secret stored, an env file written) without its background run
+    having started: the audit says unconfirmed, and the page gets code unconfirmed with how to check."""
+    try:
+        data = run_settings(scope, package, args, payload)
+    except SettingsTimeout:
+        audit(scope, app_id, label, 'unconfirmed')
+        return {'ok': False, 'code': 'unconfirmed', 'error': UNCONFIRMED[args[0]]}
+    except SystemExit:
+        audit(scope, app_id, label, 'unconfirmed')
+        raise
+    audit(scope, app_id, label, 'started' if data['ok'] else 'refused:' + audit_code(data.get('code')))
+    return data
 
 
 def app_settings_action(scope, app_id, action_id, raw):
@@ -771,15 +942,16 @@ def app_settings_action(scope, app_id, action_id, raw):
     if set(request) - {'confirm'} or not isinstance(request.get('confirm', True), bool):
         raise ServiceError('維護動作的內容格式不正確。')
     current = run_settings(scope, package, ['get'])
+    label = f'settings-action[{action_id}]'
     if current['ok']:
         declared_fields(current)  # protocol 2 only
         actions = current.get('actions') if isinstance(current.get('actions'), list) else []
         if not any(isinstance(item, dict) and item.get('id') == action_id for item in actions):
             raise ServiceError('套件沒有這個維護動作；請重新讀取設定後再試。')
-        data = run_settings(scope, package, ['action', action_id], json.dumps(request))
+        data = changing(scope, app_id, label, package, ['action', action_id], json.dumps(request))
     else:
         data = current
-    audit(scope, app_id, f'settings-action[{action_id}]', 'started' if data['ok'] else 'refused:' + audit_code(data.get('code')))
+        audit(scope, app_id, label, 'refused:' + audit_code(data.get('code')))
     return data if data['ok'] else refusal(data)
 
 
@@ -895,6 +1067,7 @@ def main(argv):
 
 
 if __name__ == '__main__':
+    on_termination()
     try:
         print(json.dumps(main(sys.argv[1:]), ensure_ascii=False))
     except (ServiceError, OSError, ValueError, KeyError) as error:

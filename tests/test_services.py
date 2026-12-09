@@ -1,10 +1,14 @@
-"""Service-manager contracts; every external command is intercepted."""
+"""Service-manager contracts; every external command is intercepted (except in the classes that run real child
+processes: OwnerRunContract, ExecuteContract, TerminationContract, OwnerScopeContract)."""
+import fcntl
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,8 +39,12 @@ class ServiceManagerContract(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.lock_dir = Path(self.temp.name) / 'locks'
         self.replace(manager, 'LOCK_DIR', self.lock_dir)
-        self.process = self.replace(manager.subprocess, 'run', side_effect=AssertionError(
+        # Every command goes through execute() (bounded reading, ExecuteContract runs it for real); nothing else may
+        # start a process.
+        self.process = self.replace(manager, 'execute', side_effect=AssertionError(
             'Unexpected external command: supply a mocked response'))
+        self.replace(manager.subprocess, 'Popen', side_effect=AssertionError('Unexpected process'))
+        self.replace(manager.subprocess, 'run', side_effect=AssertionError('Unexpected process'))
         self.euid = self.replace(manager.os, 'geteuid', return_value=0)
         self.account = SimpleNamespace(pw_name='alice', pw_uid=1042, pw_gid=1042,
                                        pw_dir='/home/alice')
@@ -189,6 +197,9 @@ class ServiceManagerContract(unittest.TestCase):
             self.assertEqual(env['SYSTEMD_PAGER'], 'cat')
             self.assertFalse(call.kwargs.get('shell', False))
             self.assertGreater(call.kwargs['timeout'], 0)
+            # What the owner's units and containers make these tools print is read up to a limit, never whole.
+            self.assertEqual(call.kwargs['limit'], manager.READ_LIMIT)
+            self.assertFalse(call.kwargs.get('tail'))
         for directory, bus in ((False, True), (True, False)):
             with self.subTest(directory=directory, bus=bus):
                 self.runtime.is_dir.return_value = directory
@@ -204,6 +215,9 @@ class ServiceManagerContract(unittest.TestCase):
                 self.outputs({'show': unit_output(), '/usr/bin/journalctl': 'x' * 110000 + 'tail'})
                 result = manager.main(['logs', scope, 'n8n.service'])
                 command, = self.commands('/usr/bin/journalctl')
+                journal, = [call for call in self.process.call_args_list if call.args[0] == command]
+                # Only the end of the journal is kept while reading (a hundred lines can be large).
+                self.assertEqual((journal.kwargs['limit'], journal.kwargs['tail']), (manager.LOG_TAIL, True))
                 self.assertIn('--lines=100', command)
                 self.assertIn('--no-pager', command)
                 if scope == 'system':
@@ -319,14 +333,20 @@ class ServiceManagerContract(unittest.TestCase):
     def test_inventory_warns_for_podman_failure_but_rejects_partial_or_missing_units(self):
         replies = {'list-units': '[{"unit":"n8n.service"}]', 'list-unit-files': '[]',
                    'show': unit_output()}
+        # (stdout None: execute() stopped reading at its limit, see ExecuteContract)
         for failure in (subprocess.CompletedProcess([], 125, '', 'podman unavailable'),
-                        subprocess.TimeoutExpired('podman', 20), 'invalid JSON'):
+                        subprocess.TimeoutExpired('podman', 20), 'invalid JSON', subprocess.CompletedProcess([], 0, None, '')):
             with self.subTest(podman=repr(failure)):
                 self.outputs({**replies, '/usr/bin/podman': failure})
                 result = manager.main(['inventory', 'system'])
                 self.assertEqual([row['id'] for row in result['services']], ['n8n.service'])
                 self.assertEqual(result['containers'], [])
                 self.assertTrue(result['warnings'])
+        for listing in ('list-units', 'list-unit-files', 'show'):
+            with self.subTest(too_much=listing):
+                self.outputs({**replies, listing: subprocess.CompletedProcess([], 0, None, '')})
+                with self.assertRaisesRegex(manager.ServiceError, '超過上限'):
+                    manager.main(['inventory', 'user:alice'])
         for show in (subprocess.CompletedProcess([], 1, unit_output(), 'partial show failure'),
                      unit_output(LoadState='not-found'), unit_output(LoadState='error'), ''):
             with self.subTest(show=repr(show)):
@@ -346,28 +366,37 @@ class AppSettingsContract(unittest.TestCase):
 
     def setUp(self):
         ServiceManagerContract.setUp(self)
-        # The owner's command answers through the subprocess.run mock (OwnerRunContract runs the real reader); the
-        # scope it would run in is stopped through stop_scope, recorded here.
-        self.stopped = []
+        # The owner's command answers through the execute mock (OwnerRunContract runs the real owner_run); the scope
+        # it would run in is stopped (killed) or released through stop_scope and release_scope, recorded here.
+        self.stopped, self.released = [], []
         self.replace(manager, 'stop_scope', side_effect=self.stopped.append)
+        self.replace(manager, 'release_scope', side_effect=self.released.append)
         self.replace(manager, 'owner_run', side_effect=self.owner_run)
         self.replace(manager.secrets, 'token_hex', return_value='f00df00df00df00d')
 
-    def owner_run(self, command, payload, timeout, limit, stop):
+    def owner_run(self, command, payload, timeout, limit, stop, release):
+        """owner_run's contract without processes: killed (stop) on any failure or too much output, released after a
+        normal end."""
         try:
-            reply = manager.subprocess.run(command, input=payload, env=manager.ENV, timeout=timeout)
-        finally:
+            reply = self.process(command, input=payload, env=manager.ENV, timeout=timeout)
+        except BaseException:
             stop()
+            raise
         output = reply.stdout.encode() if isinstance(reply.stdout, str) else reply.stdout
-        return reply.returncode, output if len(output) <= limit else None
+        if len(output) > limit:
+            stop()
+            return reply.returncode, None
+        release()
+        return reply.returncode, output
 
     UNIT = 'woowtech-app-settings-1042-f00df00df00df00d.scope'
 
     def command(self, package, *args):
         """The owner's scripts/settings.py <args>, as the helper runs it: in a transient scope, as the owner."""
         return ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect', f'--unit={self.UNIT}',
-                '--slice=user-1042.slice', '--property=MemoryMax=512M', '--property=MemorySwapMax=0',
-                '--property=TasksMax=256', f'--property=RuntimeMaxSec={manager.SETTINGS_TIMEOUT[args[0]] + 15}', '--',
+                '--slice=user-1042.slice', '--property=MemoryMax=256M', '--property=MemorySwapMax=0',
+                '--property=TasksMax=256', '--property=KillSignal=SIGKILL', '--property=TimeoutStopSec=5',
+                f'--property=RuntimeMaxSec={manager.SETTINGS_TIMEOUT[args[0]] + 15}', '--',
                 '/usr/sbin/runuser', '-u', 'alice', '--', '/usr/bin/env', 'XDG_RUNTIME_DIR=/run/user/1042',
                 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1042/bus', 'HOME=/home/alice', '/usr/bin/python3', '-I',
                 '-c', manager.SETTINGS_LAUNCHER, 'woowtech-app-settings', package, *args]
@@ -487,8 +516,8 @@ class AppSettingsV2Contract(unittest.TestCase):
             if 'woowtech-app-settings' not in argv:
                 self.fail(f'Unexpected external command: {argv!r}')
             reply = answers[argv[argv.index('woowtech-app-settings') + 2]]
-            if isinstance(reply, (subprocess.CompletedProcess, Exception)):
-                if isinstance(reply, Exception):
+            if isinstance(reply, (subprocess.CompletedProcess, BaseException)):
+                if isinstance(reply, BaseException):
                     raise reply
                 return reply
             return subprocess.CompletedProcess(argv, 0 if reply.get('ok') else 1, 'progress line\n' + json.dumps(reply), '')
@@ -671,25 +700,85 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertFalse(self.settings_calls())
 
 
-    def test_every_call_runs_in_a_scope_of_its_own_that_is_stopped_afterwards(self):
+    def test_every_call_runs_in_a_scope_of_its_own_released_after_a_normal_end_and_killed_otherwise(self):
         self.package()
         manager.main(['app-settings-get', 'user:alice', self.APP])
-        self.assertEqual(self.stopped, [self.UNIT])
+        # A normal end kills nothing (rootless podman's pause process may live in the scope): the scope is released.
+        self.assertEqual((self.stopped, self.released), ([], [self.UNIT]))
         call, = self.settings_calls()
-        self.assertEqual(call.args[0][:11], ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect',
+        self.assertEqual(call.args[0][:13], ['/usr/bin/systemd-run', '--scope', '--quiet', '--collect',
                                              f'--unit={self.UNIT}', '--slice=user-1042.slice',
-                                             '--property=MemoryMax=512M', '--property=MemorySwapMax=0',
-                                             '--property=TasksMax=256',
+                                             '--property=MemoryMax=256M', '--property=MemorySwapMax=0',
+                                             '--property=TasksMax=256', '--property=KillSignal=SIGKILL',
+                                             '--property=TimeoutStopSec=5',
                                              f'--property=RuntimeMaxSec={manager.SETTINGS_TIMEOUT["get"] + 15}', '--'])
-        self.assertEqual(call.args[0][11:15], ['/usr/sbin/runuser', '-u', 'alice', '--'])
+        self.assertEqual(call.args[0][13:17], ['/usr/sbin/runuser', '-u', 'alice', '--'])
         self.package()
         self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
-        self.assertEqual(len(self.stopped), 3)  # the fresh get and the apply each had their own scope
-        # a timeout stops the scope too
+        self.assertEqual((len(self.stopped), len(self.released)), (0, 3))  # the fresh get and the apply: a scope each
+        # a timeout or too much output kills the scope
         self.package(get=subprocess.TimeoutExpired(['x'], 1))
         with self.assertRaisesRegex(manager.ServiceError, '逾時'):
             manager.main(['app-settings-get', 'user:alice', self.APP])
-        self.assertEqual(len(self.stopped), 4)
+        self.package(get=subprocess.CompletedProcess([], 0, 'x' * (manager.SETTINGS_OUTPUT + 1), ''))
+        with self.assertRaisesRegex(manager.ServiceError, '沒有回傳'):
+            manager.main(['app-settings-get', 'user:alice', self.APP])
+        self.assertEqual((len(self.stopped), len(self.released)), (2, 3))
+
+    def test_one_owner_runs_at_most_three_settings_calls_at_once(self):
+        """Three places per owner (flock files in the root-only lock directory): a fourth call waits, then is refused
+        without running anything; another owner is not affected by alice's."""
+        self.package()
+        self.replace(manager, 'SETTINGS_SLOT_WAIT', 0.3)
+        self.lock_dir.mkdir(mode=0o700)
+        held = []
+        for slot in range(manager.SETTINGS_SLOTS):
+            fd = os.open(self.lock_dir / f'settings-1042-{slot}', os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(fd)
+        started = time.monotonic()
+        with self.assertRaisesRegex(manager.ServiceError, '同時進行中的應用設定操作太多'):
+            manager.main(['app-settings-get', 'user:alice', self.APP])
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertFalse(self.settings_calls())
+        os.close(held.pop())  # a place frees up
+        self.assertTrue(manager.main(['app-settings-get', 'user:alice', self.APP])['ok'])
+        self.assertEqual(len(self.settings_calls()), 1)
+        for fd in held:
+            os.close(fd)
+        self.assertEqual(sorted(path.name for path in self.lock_dir.iterdir()),
+                         [f'settings-1042-{slot}' for slot in range(manager.SETTINGS_SLOTS)])
+        for path in self.lock_dir.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        # the place is given back when the call fails too
+        self.package(get=subprocess.TimeoutExpired(['x'], 1))
+        for _ in range(manager.SETTINGS_SLOTS + 1):
+            with self.assertRaisesRegex(manager.ServiceError, '逾時'):
+                manager.main(['app-settings-get', 'user:alice', self.APP])
+
+    def test_an_apply_or_action_stopped_at_its_deadline_is_audited_and_answered_as_unconfirmed(self):
+        self.package(apply=subprocess.TimeoutExpired(['x'], 90), action=subprocess.TimeoutExpired(['x'], 90))
+        got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
+        self.assertEqual(got, {'ok': False, 'code': 'unconfirmed', 'field': '', 'message': manager.UNCONFIRMED['apply']})
+        self.assertIn('結果未確認', got['message'])
+        self.assertIn('重新讀取設定', got['message'])
+        got = self.main_with_stdin(['app-settings-action', 'user:alice', self.APP, 'clear-redis'], '{"confirm": true}')
+        self.assertEqual((got['code'], got['message']), ('unconfirmed', manager.UNCONFIRMED['action']))
+        lines = [command[-1] for command in self.commands('/usr/bin/logger')]
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r'action=settings-apply\[smtp_host\] result=unconfirmed\Z')
+        self.assertRegex(lines[1], r'action=settings-action\[clear-redis\] result=unconfirmed\Z')
+        self.assertEqual(len(self.stopped), 2)  # each stopped call's scope was killed
+        # A get that overruns is an error, not an answer; nothing is audited for reading.
+        self.package(get=subprocess.TimeoutExpired(['x'], 120))
+        with self.assertRaisesRegex(manager.ServiceError, '逾時'):
+            manager.main(['app-settings-get', 'user:alice', self.APP])
+        self.assertFalse(self.commands('/usr/bin/logger'))
+        # The helper ended (SIGTERM from Cockpit) during an apply: audited as unconfirmed, then the helper exits.
+        self.package(apply=SystemExit(143))
+        with self.assertRaises(SystemExit):
+            self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
+        self.assertRegex(self.commands('/usr/bin/logger')[-1][-1], r'settings-apply\[smtp_host\] result=unconfirmed\Z')
 
     def test_output_too_deep_too_large_or_not_finite_is_no_answer_never_a_crash(self):
         deep = '[' * 100000 + ']' * 100000
@@ -748,43 +837,85 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertEqual(manager.audit_code(None), 'unknown')
         self.assertEqual(manager.audit_text('n8n.service\nscope=system x', 64), 'n8n.service_scope=system_x')
 
-    def test_a_replay_confirms_with_true_and_nothing_else_does(self):
-        self.package()
-        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": true}')
-        apply, = self.settings_calls()  # a replay needs no fields: no fresh get
-        self.assertEqual(json.loads(apply.kwargs['input']), {'confirm': True})
-        self.assertIn('action=settings-apply[again,confirmed]', self.commands('/usr/bin/logger')[-1][-1])
-        self.package()
-        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": ["smtp_host"]}')
-        self.assertEqual([call.args[0][-1] for call in self.settings_calls()], ['get', 'apply'])
-        self.package()
+    RUN = '20261209-101500-4242'
+    FAILED = dict(V2_GET, apply={'id': RUN, 'kind': 'settings', 'changes': ['smtp_host'], 'state': 'failed',
+                                 'code': 'restart-failed'})
+
+    def test_a_replay_confirms_with_true_only_for_the_failed_run_the_page_showed(self):
+        # The page names the run it showed; the helper checks it is still the last one, failed or interrupted, then
+        # asks the package (whose own confirm: true answers whatever run is last) without the id.
+        for state in ('failed', 'interrupted'):
+            with self.subTest(state=state):
+                self.package(get=dict(self.FAILED, apply=dict(self.FAILED['apply'], state=state)))
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                           json.dumps({'confirm': True, 'id': self.RUN}))
+                self.assertTrue(got['started'])
+                get, apply = self.settings_calls()
+                self.assertEqual((get.args[0][-1], apply.args[0][-1]), ('get', 'apply'))
+                self.assertEqual(json.loads(apply.kwargs['input']), {'confirm': True})
+                self.assertIn(f'action=settings-apply[again:{self.RUN},confirmed] result=started',
+                              self.commands('/usr/bin/logger')[-1][-1])
+        self.package(get=self.FAILED)
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps({'id': self.RUN}))
+        self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']), {})
+        self.assertIn(f'action=settings-apply[again:{self.RUN}] result=started', self.commands('/usr/bin/logger')[-1][-1])
+        # A stale tab: another run is the last one now, or the shown one was replayed (succeeded) or is running.
+        for last in (dict(self.FAILED['apply'], id='20261209-103000-777'), dict(self.FAILED['apply'], state='succeeded'),
+                     dict(self.FAILED['apply'], state='running'), {'state': 'idle'}, 'damaged'):
+            with self.subTest(last=last):
+                self.package(get=dict(self.FAILED, apply=last))
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                           json.dumps({'confirm': True, 'id': self.RUN}))
+                self.assertEqual(got, {'ok': False, 'code': 'stale-run', 'field': '', 'message': manager.STALE_RUN})
+                self.assertEqual([call.args[0][-1] for call in self.settings_calls()], ['get'])  # nothing replayed
+                self.assertIn(f'settings-apply[again:{self.RUN},confirmed] result=refused:stale-run',
+                              self.commands('/usr/bin/logger')[-1][-1])
+        # confirm: true without the run it answers for is refused before any command (a page from before this rule).
+        self.package(get=self.FAILED)
+        with self.assertRaisesRegex(manager.ServiceError, '指明是哪一次作業'):
+            self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": true}')
         for text in ('{"set": {"smtp_host": "x"}, "confirm": true}', '{"clear": ["smtp_password"], "confirm": true}',
-                     '{"confirm": false}', '{"confirm": "true"}'):
+                     '{"confirm": false}', '{"confirm": "true"}', json.dumps({'set': {'smtp_host': 'x'}, 'id': self.RUN}),
+                     '{"id": 5}', '{"id": ""}', '{"id": "a b"}', json.dumps({'id': 'x' * 65}), '{"id": "-x"}',
+                     json.dumps({'confirm': True, 'id': self.RUN + chr(10)})):
             with self.subTest(text=text), self.assertRaisesRegex(manager.ServiceError, '格式不正確'):
                 self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
         self.assertFalse(self.settings_calls())
+        # A replay that answers with field names goes through the fresh get like any change.
+        self.package()
+        self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": ["smtp_host"]}')
+        self.assertEqual([call.args[0][-1] for call in self.settings_calls()], ['get', 'apply'])
         # Omnigent's protocol 1 package refuses any protocol 2 request through the fresh get
         self.package(get={'ok': True, 'schema': 1, 'settings': {}})
         with self.assertRaisesRegex(manager.ServiceError, '設定格式不同'):
-            self.main_with_stdin(['app-settings-apply', 'user:alice', 'omnigent-server.service'], '{"confirm": true}')
+            self.main_with_stdin(['app-settings-apply', 'user:alice', 'omnigent-server.service'],
+                                 json.dumps({'confirm': True, 'id': self.RUN}))
 
 
 class OwnerRunContract(unittest.TestCase):
     """owner_run for real, with plain child processes in place of the scoped owner command: bounded reading, stdin,
-    the deadline, a process left behind, and stop() and the process group kill on every way out."""
+    the deadline, a process left behind, stop() and the process group kill on every way out but a normal end, and
+    release() after a normal end."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.stops = 0
+        self.stops = self.releases = 0
 
     def stop(self):
         self.stops += 1
 
+    def release(self):
+        self.releases += 1
+
+    def run_owner(self, code, payload=None, timeout=30, limit=4096):
+        return manager.owner_run(self.child(code), payload, timeout, limit, self.stop, self.release)
+
     def child(self, code):
         return [sys.executable, '-I', '-c', code]
 
-    def gone(self, pid_file):
+    @staticmethod
+    def gone(pid_file):
         """The process whose pid the child wrote is gone (or a zombie nobody waits for) within a few seconds."""
         pid = int(Path(pid_file).read_text())
         for _ in range(50):
@@ -797,27 +928,36 @@ class OwnerRunContract(unittest.TestCase):
             time.sleep(0.1)
         return False
 
+    @staticmethod
+    def alive(pid_file):
+        """The process whose pid the child wrote runs (exists and is not a zombie), right now."""
+        try:
+            with open(f'/proc/{int(Path(pid_file).read_text())}/stat', encoding='ascii') as handle:
+                return handle.read().rsplit(')', 1)[1].split()[0] != 'Z'
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
     def test_output_and_exit_code_pass_through_with_stdin_or_dev_null(self):
         code = ('import json, os, sys\n'
                 'print("progress")\n'
                 'print(json.dumps({"ok": True, "stdin": sys.stdin.read(), "fd0": os.path.realpath("/proc/self/fd/0")}))\n'
                 'sys.exit(4)\n')
-        status, output = manager.owner_run(self.child(code), '{"confirm": true}', 30, 4096, self.stop)
+        status, output = self.run_owner(code, '{"confirm": true}')
         self.assertEqual(status, 4)
         self.assertEqual(json.loads(output.decode().splitlines()[-1])['stdin'], '{"confirm": true}')
-        status, output = manager.owner_run(self.child(code), None, 30, 4096, self.stop)
+        status, output = self.run_owner(code)
         self.assertEqual(json.loads(output.decode().splitlines()[-1])['fd0'], '/dev/null')  # get and doc read nothing
-        self.assertEqual(self.stops, 2)
+        self.assertEqual((self.stops, self.releases), (0, 2))  # normal ends: released, nothing killed
 
     def test_output_beyond_the_limit_is_cut_off_at_once_and_the_command_killed(self):
         pid = Path(self.temp.name) / 'pid'
         code = (f'import os, sys\nopen({str(pid)!r}, "w").write(str(os.getpid()))\n'
                 'block = b"A" * 1048576\nwhile True:\n    sys.stdout.buffer.write(block)\n')
         started = time.monotonic()
-        status, output = manager.owner_run(self.child(code), None, 60, 256 * 1024, self.stop)
+        status, output = self.run_owner(code, timeout=60, limit=256 * 1024)
         self.assertIsNone(output)
         self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual(self.stops, 1)
+        self.assertEqual((self.stops, self.releases), (1, 0))
         self.assertTrue(self.gone(pid))
 
     def test_the_deadline_kills_the_command_and_what_it_started(self):
@@ -826,38 +966,237 @@ class OwnerRunContract(unittest.TestCase):
                 f'open({str(pid)!r}, "w").write(str(child.pid))\ntime.sleep(60)\n')
         started = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            manager.owner_run(self.child(code), None, 1, 4096, self.stop)
+            self.run_owner(code, timeout=1)
         self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual(self.stops, 1)
+        self.assertEqual((self.stops, self.releases), (1, 0))
         self.assertTrue(self.gone(pid))
+
+    def test_a_normal_end_leaves_what_the_command_started_but_a_stopped_call_kills_it(self):
+        """Rootless podman's pause process starts inside the caller and must outlive the call. A process the
+        command left (here in its own process group, not holding the output) keeps running after a normal end; the
+        same process is killed when the call overruns its deadline or prints too much."""
+        pid = Path(self.temp.name) / 'pid'
+        start = (f'import subprocess, sys, time\nchild = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL, '
+                 f'stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\nopen({str(pid)!r}, "w").write(str(child.pid))\n')
+        status, output = self.run_owner(start + 'print(\'{"ok": true}\')\n')
+        self.assertEqual((status, output.strip()), (0, b'{"ok": true}'))
+        self.assertEqual((self.stops, self.releases), (0, 1))
+        left = int(pid.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', '-9', str(left)], stderr=subprocess.DEVNULL))
+        time.sleep(0.5)
+        self.assertTrue(self.alive(pid), 'a normal end kills nothing')
+        for name, tail, timeout, limit in (('deadline', 'time.sleep(60)\n', 1, 4096),
+                                           ('too much output', 'sys.stdout.write("A" * 65536 * 8)\ntime.sleep(60)\n', 30, 4096)):
+            with self.subTest(name):
+                stops = self.stops
+                if name == 'deadline':
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        self.run_owner(start + tail, timeout=timeout, limit=limit)
+                else:
+                    self.assertIsNone(self.run_owner(start + tail, timeout=timeout, limit=limit)[1])
+                self.assertEqual((self.stops, self.releases), (stops + 1, 1))
+                self.assertTrue(self.gone(pid), f'{name}: what the command started is killed')
 
     def test_a_process_left_holding_the_output_does_not_hold_the_answer(self):
         pid = Path(self.temp.name) / 'pid'
         code = (f'import subprocess\nchild = subprocess.Popen(["sleep", "60"])\n'
                 f'open({str(pid)!r}, "w").write(str(child.pid))\nprint(\'{{"ok": true}}\', flush=True)\n')
         started = time.monotonic()
-        status, output = manager.owner_run(self.child(code), None, 60, 4096, self.stop)
+        status, output = self.run_owner(code, timeout=60)
         self.assertEqual((status, output.strip()), (0, b'{"ok": true}'))
         self.assertLess(time.monotonic() - started, manager.SETTINGS_LINGER + 5)
+        # Holding the helper's output after the command ended is not a normal end: the call is stopped.
+        self.assertEqual((self.stops, self.releases), (1, 0))
         self.assertTrue(self.gone(pid))
 
     def test_a_command_that_reads_no_stdin_or_closes_its_output_early(self):
-        status, output = manager.owner_run(self.child('print("done")'), 'x' * (1024 * 1024), 30, 4096, self.stop)
+        status, output = self.run_owner('print("done")', 'x' * (1024 * 1024))
         self.assertEqual((status, output), (0, b'done\n'))  # a large payload nobody reads blocks nothing
         code = 'import os, sys, time\nprint("bye", flush=True)\nos.close(1)\ntime.sleep(1)\nsys.exit(5)\n'
         started = time.monotonic()
-        status, output = manager.owner_run(self.child(code), None, 30, 4096, self.stop)
+        status, output = self.run_owner(code)
         self.assertEqual((status, output), (5, b'bye\n'))  # it was waited for, not killed when the output closed
         self.assertGreaterEqual(time.monotonic() - started, 0.9)
+        self.assertEqual((self.stops, self.releases), (0, 2))
 
-    def test_stop_scope_kills_the_scope_and_never_fails(self):
-        with patch.object(manager.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'not loaded')) as run:
-            manager.stop_scope('woowtech-app-settings-1042-f00d.scope')
-        self.assertEqual(run.call_args.args[0], ['/usr/bin/systemctl', 'kill', '--signal=SIGKILL', '--',
-                                                 'woowtech-app-settings-1042-f00d.scope'])
+    def test_a_command_that_cannot_start_stops_its_scope(self):
+        with self.assertRaises(OSError):
+            manager.owner_run(['/nonexistent/woowtech-test'], None, 30, 4096, self.stop, self.release)
+        self.assertEqual((self.stops, self.releases), (1, 0))
+
+    def test_stop_scope_kills_and_release_scope_abandons_the_scope_and_neither_fails(self):
+        unit = 'woowtech-app-settings-1042-f00d.scope'
+        with patch.object(manager, 'execute', return_value=subprocess.CompletedProcess([], 1, '', 'not loaded')) as run:
+            manager.stop_scope(unit)
+            manager.release_scope(unit)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [['/usr/bin/systemctl', 'kill', '--signal=SIGKILL', '--', unit],
+                          ['/usr/bin/busctl', 'call', 'org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+                           'org.freedesktop.systemd1.Manager', 'AbandonScope', 's', unit]])
         for failure in (subprocess.TimeoutExpired('systemctl', 15), FileNotFoundError(2, 'missing')):
-            with patch.object(manager.subprocess, 'run', side_effect=failure):
+            with patch.object(manager, 'execute', side_effect=failure):
                 manager.stop_scope('x.scope')  # no exception
+                manager.release_scope('x.scope')
+
+
+class ExecuteContract(unittest.TestCase):
+    """execute() for real: every other command of the helper (systemctl, podman, journalctl as the owner) is read as it
+    comes, up to a limit, with the start of its stderr; the deadline and too much output kill its process group."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def child(self, code):
+        return [sys.executable, '-I', '-c', code]
+
+    def test_output_exit_code_and_the_start_of_stderr(self):
+        code = 'import sys\nprint("out")\nsys.stderr.write("E" * 100000)\nsys.exit(3)\n'
+        result = manager.execute(self.child(code), env=manager.ENV, timeout=30, limit=1024)
+        self.assertEqual((result.returncode, result.stdout), (3, 'out\n'))
+        self.assertEqual(result.stderr, 'E' * manager.ERROR_LIMIT)
+
+    def test_output_beyond_the_limit_stops_reading_at_once_and_kills_the_group(self):
+        pid = Path(self.temp.name) / 'pid'
+        code = (f'import subprocess, sys\nchild = subprocess.Popen(["sleep", "60"])\nopen({str(pid)!r}, "w").write(str(child.pid))\n'
+                'block = "A" * 1048576\nwhile True:\n    sys.stdout.write(block)\n')
+        started = time.monotonic()
+        result = manager.execute(self.child(code), env=manager.ENV, timeout=60, limit=4 * 1024 * 1024)
+        self.assertIsNone(result.stdout)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(self.gone(pid))
+        with self.assertRaisesRegex(manager.ServiceError, '超過上限'):
+            manager.run(self.child('import sys\nsys.stdout.write("A" * 70000)\n'), limit=65536)
+
+    def test_tail_keeps_only_the_end(self):
+        code = 'import sys\nfor n in range(200000):\n    sys.stdout.write(f"line {n}\\n")\n'
+        result = manager.execute(self.child(code), env=manager.ENV, timeout=60, limit=1000, tail=True)
+        self.assertEqual(len(result.stdout), 1000)
+        self.assertTrue(result.stdout.endswith('line 199999\n'))
+        self.assertEqual(manager.run(self.child(code), limit=manager.LOG_TAIL, tail=True)[-12:], 'line 199999\n')
+
+    def test_the_deadline_kills_the_group(self):
+        pid = Path(self.temp.name) / 'pid'
+        code = (f'import subprocess, time\nchild = subprocess.Popen(["sleep", "60"])\n'
+                f'open({str(pid)!r}, "w").write(str(child.pid))\ntime.sleep(60)\n')
+        with self.assertRaises(subprocess.TimeoutExpired):
+            manager.execute(self.child(code), env=manager.ENV, timeout=1, limit=1024)
+        self.assertTrue(self.gone(pid))
+        with self.assertRaisesRegex(manager.ServiceError, '逾時'):
+            manager.run(self.child('import time\ntime.sleep(60)\n'), timeout=1)
+
+    gone = staticmethod(OwnerRunContract.gone)
+
+
+class TerminationContract(unittest.TestCase):
+    """SIGTERM (Cockpit closing the channel) during a settings call kills the call's scope (stop) and its process
+    group at once, instead of leaving them to RuntimeMaxSec."""
+
+    def test_sigterm_during_a_call_stops_its_scope_and_ends_the_helper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pid, marker = Path(directory) / 'pid', Path(directory) / 'marker'
+            program = (
+                'import importlib.util, sys\n'
+                'spec = importlib.util.spec_from_file_location("manager", sys.argv[1])\n'
+                'manager = importlib.util.module_from_spec(spec)\n'
+                'spec.loader.exec_module(manager)\n'
+                'manager.on_termination()\n'
+                'code = "import subprocess, sys, time\\nchild = subprocess.Popen([\'sleep\', \'60\'])\\n" \\\n'
+                '       "open(sys.argv[1], \'w\').write(str(child.pid))\\ntime.sleep(60)\\n"\n'
+                'mark = lambda word: open(sys.argv[3], "a").write(word)\n'
+                'manager.owner_run([sys.executable, "-I", "-c", code, sys.argv[2]], None, 60, 4096,\n'
+                '                  lambda: mark("stopped"), lambda: mark("released"))\n')
+            helper = subprocess.Popen([sys.executable, '-I', '-c', program, str(manager.__file__), str(pid), str(marker)])
+            try:
+                for _ in range(100):
+                    if pid.exists() and pid.read_text():
+                        break
+                    time.sleep(0.1)
+                started = time.monotonic()
+                helper.send_signal(signal.SIGTERM)
+                self.assertEqual(helper.wait(timeout=20), 128 + signal.SIGTERM)
+                self.assertLess(time.monotonic() - started, 10)
+            finally:
+                helper.kill()
+                helper.wait()
+            self.assertEqual(marker.read_text(), 'stopped')
+            self.assertTrue(OwnerRunContract.gone(pid))
+
+
+def user_manager():
+    """A user systemd to run real scopes in (not in CI)."""
+    if not shutil.which('systemd-run') or not shutil.which('busctl') or os.geteuid() == 0 or \
+            not os.environ.get('XDG_RUNTIME_DIR'):
+        return False
+    try:
+        state = subprocess.run(['systemctl', '--user', 'is-system-running'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return state.stdout.strip() in ('running', 'degraded')
+
+
+@unittest.skipUnless(user_manager(), 'needs a user systemd manager (systemd-run --user)')
+class OwnerScopeContract(unittest.TestCase):
+    """The same scope properties (SETTINGS_SCOPE) and calls with a real transient scope, in the test user's own
+    systemd instead of root's: a normal end abandons the scope and what is left outlives its RuntimeMaxSec; the
+    deadline kills the whole scope; RuntimeMaxSec with KillSignal=SIGKILL ends a process that ignores SIGTERM at once
+    when the helper itself is gone."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.unit = f'woowtech-settings-test-{os.getpid()}-{time.monotonic_ns()}.scope'
+        self.addCleanup(subprocess.run, ['systemctl', '--user', 'kill', '--signal=SIGKILL', '--', self.unit],
+                        capture_output=True)
+
+    def scoped(self, code, runtime):
+        # owner_run gives the command the helper's fixed environment: the user bus is named the way the helper names
+        # the owner's (/usr/bin/env XDG_RUNTIME_DIR=...).
+        bus = [f'{name}={os.environ[name]}' for name in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') if name in os.environ]
+        return ['/usr/bin/env', *bus, 'systemd-run', '--user', '--scope', '--quiet', '--collect', f'--unit={self.unit}',
+                *(f'--property={item}' for item in manager.SETTINGS_SCOPE), f'--property=RuntimeMaxSec={runtime}', '--',
+                sys.executable, '-I', '-c', code]
+
+    def stop(self):
+        subprocess.run(['systemctl', '--user', 'kill', '--signal=SIGKILL', '--', self.unit], capture_output=True)
+
+    def release(self):
+        subprocess.run(['busctl', '--user', 'call', 'org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+                        'org.freedesktop.systemd1.Manager', 'AbandonScope', 's', self.unit], capture_output=True)
+
+    def daemon(self, pid, then, ignore_term=False):
+        """Code that starts a daemon of its own session (stdio /dev/null, like podman's pause process), then `then`."""
+        inner = 'import signal, time\\n' + ('signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n' if ignore_term else '') + \
+            'time.sleep(120)\\n'
+        return (f'import subprocess, sys, time\nchild = subprocess.Popen([sys.executable, "-c", "{inner}"], start_new_session=True, '
+                f'stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+                f'open({str(pid)!r}, "w").write(str(child.pid))\n' + then)
+
+    def test_a_normal_end_abandons_the_scope_and_its_deadline(self):
+        pid = Path(self.temp.name) / 'pid'
+        status, output = manager.owner_run(self.scoped(self.daemon(pid, 'print("{}")\n'), 3), None, 30, 4096,
+                                           self.stop, self.release)
+        self.assertEqual((status, output), (0, b'{}\n'))
+        state = subprocess.run(['systemctl', '--user', 'show', '-p', 'SubState', '--value', '--', self.unit],
+                               capture_output=True, text=True).stdout.strip()
+        self.assertEqual(state, 'abandoned')
+        time.sleep(5)  # past RuntimeMaxSec=3
+        self.assertTrue(OwnerRunContract.alive(pid), 'what a normal call left outlives the scope deadline')
+
+    def test_the_deadline_kills_the_whole_scope(self):
+        pid = Path(self.temp.name) / 'pid'
+        with self.assertRaises(subprocess.TimeoutExpired):
+            manager.owner_run(self.scoped(self.daemon(pid, 'time.sleep(60)\n'), 30), None, 2, 4096, self.stop, self.release)
+        self.assertTrue(OwnerRunContract.gone(pid), 'its own session does not save it: the scope is killed')
+
+    def test_runtime_max_sec_kills_a_process_that_ignores_sigterm_at_once(self):
+        pid = Path(self.temp.name) / 'pid'
+        started = time.monotonic()
+        subprocess.run(self.scoped(self.daemon(pid, '', ignore_term=True), 2), check=True, timeout=30)
+        self.assertTrue(OwnerRunContract.alive(pid))  # the command ended; its daemon is left in the scope
+        while OwnerRunContract.alive(pid) and time.monotonic() - started < 30:
+            time.sleep(0.1)
+        self.assertLess(time.monotonic() - started, 12, 'KillSignal=SIGKILL: no 90 s wait for a SIGTERM ignorer')
 
 
 class SettingsLauncherContract(unittest.TestCase):
