@@ -94,3 +94,33 @@ details summary { cursor: pointer }
 .link-settings input::placeholder { color: var(--muted); opacity: 1; }
 .link-settings button { justify-self: start; margin-top: 8px; }
 .link-settings p:empty { display: none; }
+
+/* Omnigent settings (omnigent-settings.js) */
+.app-settings-section { margin: 8px 0 24px; padding-top: 20px; border-top: 1px solid var(--divider) }
+.app-settings { display: grid; gap: 6px; max-width: 600px; margin: 16px 0 12px }
+.app-settings label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-top: 12px; font-size: 14px; font-weight: 500 }
+.app-settings label:first-child { margin-top: 0 }
+.app-settings .field-key { color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace }
+.app-settings input { width: 100%; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text) }
+.app-settings input::placeholder { color: var(--muted); opacity: 1 }
+.app-settings input:disabled { opacity: .6 }
+.app-settings input[aria-invalid=true] { border-color: var(--error); outline: 1px solid var(--error) }
+.app-settings .hint, .app-settings .hint p { color: var(--muted); font-size: 13px }
+.app-settings .hint .action { margin-top: 8px }
+.app-settings > .action.primary { justify-self: start; margin-top: 16px }
+.app-settings > .link { justify-self: start }
+.app-settings .notice-line { color: var(--error); font-size: 14px }
+.app-settings .notice-line:empty { display: none }
+.app-settings .revealed { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.app-settings .revealed code { padding: 6px 10px; border-radius: 8px; background: var(--subtle); overflow-wrap: anywhere; font-size: 14px }
+.settings-apply { display: grid; gap: 6px; max-width: 600px; margin-bottom: 12px }
+.settings-apply:empty { display: none }
+.settings-apply .action { justify-self: start }
+.settings-apply .ok { color: var(--success); font-weight: 500 }
+.settings-apply .bad { color: var(--error); font-weight: 500 }
+.settings-apply .progress { color: var(--brand-text); font-weight: 500 }
+.settings-apply .log-line { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere }
+.app-settings-section > .bad { color: var(--error); margin: 12px 0 }
+.settings-info { margin: 12px 0 4px; max-width: 600px }
+.settings-info summary { color: var(--brand-text); padding: 8px 0 }
+.settings-info .details { margin: 8px 0 }

@@ -1,0 +1,182 @@
+// Omnigent's Settings tab (apps-catalog/omnigent-settings.js) against a fake Cockpit transport that answers
+// like `woowtech-cockpit-services app-settings-*` and the package's scripts/settings.py.
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { resolve, extname } from 'node:path';
+import { chromium } from 'playwright-core';
+const root=process.env.BRAND_UI_ROOT||process.env.APPS_TEST_ROOT||process.cwd();
+const shots=process.env.APPS_UI_SCREENSHOTS;
+if(shots)await mkdir(shots,{recursive:true});
+const PAGE=['index.html','apps.css','apps.js','stacks.js','theme.js','omnigent-settings.js'];
+const server=createServer(async(req,res)=>{const name=new URL(req.url,'http://localhost').pathname;try{if(name==='/base1/cockpit.js'){res.writeHead(200,{'content-type':'text/javascript'}).end('');return;}if(name.startsWith('/static/')){if(!process.env.BRAND_UI_ROOT){res.writeHead(200,{'content-type':'text/css'}).end('');return;}const base=resolve(root,'branding');const file=resolve(base,name.slice('/static/'.length));if(!file.startsWith(base+'/'))throw Error('missing');const types={'.css':'text/css','.ttf':'font/ttf','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};res.writeHead(200,{'content-type':types[extname(file)]||'application/octet-stream'}).end(await readFile(file));return;}const file=name.split('/').pop()||'index.html';if(!PAGE.includes(file))throw Error('missing');res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html','content-security-policy':"default-src 'self'; style-src 'self'; script-src 'self'"}).end(await readFile(`${root}/apps-catalog/${file}`));}catch{res.writeHead(404).end();}});
+
+function fakeCockpit(){
+  const unit=(id,active='active')=>({id,name:id.replace('.service',''),description:id,active,sub:'running',kind:'quadlet',can_start:true,can_stop:true,protected:false});
+  const units=[unit('omnigent-server.service'),unit('omnigent-runner.service'),unit('n8n.service')];
+  window.calls=[];window.inputs=[];
+  // What scripts/settings.py would report; the test changes it between steps.
+  window.fx={settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:'usage_page,harness_install'},
+    info:{operator_username:'operator',bind:'127.0.0.1',port:'8000',pi_state:'private'},package_version:'0.21.0-3',
+    admin:{ok:true,username:'admin',exists:true,is_admin:true,password:'current'},apply:{state:'idle'},polls:0,next:null};
+  const answer=(argv,input)=>{const [,cmd,scope,id]=argv;const fx=window.fx;
+    if(cmd==='scopes')return {scopes:[{id:'user:alice',owner:'alice',uid:1042}]};
+    if(cmd==='inventory')return {scope,owner:'alice',services:units,containers:[],warnings:[]};
+    if(cmd==='app-links-get')return {internal:'',external:''};
+    if(cmd==='logs')return {logs:''};
+    if(cmd==='app-settings-get'){if(['queued','running'].includes(fx.apply.state)&&++fx.polls>=2){fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-08T09:01:30+0800',admin:fx.result};Object.assign(fx.settings,fx.pending||{});fx.admin={...fx.admin,password:'current'};}
+      else if(fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:'2026-12-08T09:01:00+0800',log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
+      return {ok:true,schema:1,package_version:fx.package_version,settings:{...fx.settings},info:fx.info,admin:fx.admin,apply:fx.apply};}
+    if(cmd==='app-settings-show-password')return fx.admin.password==='current'?{ok:true,username:'admin',admin_password:'Shown-Secret-1'}:{ok:false,code:'password-not-current',field:'',message:'not current'};
+    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;return r;}
+      const changes=Object.keys(request);fx.pending=Object.fromEntries(Object.entries(request).filter(([k])=>k!=='admin_password'));fx.polls=0;
+      fx.apply={state:'queued',changes:changes.length?['admin_username','base_url','mcp_public_base_url','features','admin_password'].filter(k=>changes.includes(k)):(fx.apply.changes||[])};return {ok:true,started:true,id:'t',changes:fx.apply.changes};}
+    throw Error('unexpected '+cmd);};
+  window.cockpit={jump:p=>window.calls.push(['jump',p]),spawn(argv){window.calls.push(argv);let stream=()=>{},input;
+    const promise=new Promise((resolve,reject)=>setTimeout(()=>{try{stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}},5));
+    promise.stream=fn=>{stream=fn;};promise.input=data=>{input=data;window.inputs.push([argv[1],data]);};promise.close=()=>{};return promise;}};
+}
+
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--disable-dev-shm-usage']});
+try{
+  const p=await (await browser.newContext({viewport:{width:1280,height:900},timezoneId:'Asia/Taipei'})).newPage();
+  const errors=[];p.on('pageerror',e=>errors.push(e.message));
+  await p.addInitScript(fakeCockpit);
+  const dialogs=[];p.on('dialog',dialog=>{dialogs.push(dialog.message());dialog.accept();});
+  await p.goto(`http://127.0.0.1:${server.address().port}/woowtechapps/index.html`);
+  const shot=async name=>{if(shots)await p.screenshot({path:resolve(shots,name),fullPage:true,animations:'disabled'});};
+  const fx=(f,arg)=>p.evaluate(f,arg);
+  const settingsCalls=verb=>fx(v=>window.calls.filter(c=>c[1]===v).length,verb);
+
+  // Another app keeps the generic text: only Omnigent has settings of its own here.
+  await p.getByRole('button',{name:/n8n/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
+  await p.getByText('應用本身的設定可在應用介面中調整。').waitFor();
+  assert.equal(await settingsCalls('app-settings-get'),0);
+  await p.getByRole('button',{name:'返回應用軟體'}).click();
+
+  await p.getByRole('button',{name:/Omnigent/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
+  const section=p.getByRole('region',{name:'Omnigent 設定'});
+  await section.getByText('「admin」目前使用這裡保存的密碼。').waitFor();
+  assert.equal(await p.locator('#omnigent-admin-username').inputValue(),'admin');
+  assert.equal(await p.locator('#omnigent-features').inputValue(),'usage_page,harness_install');
+  assert.equal(await p.locator('#omnigent-admin-password').inputValue(),'');
+  assert.equal(await p.locator('#omnigent-admin-password').getAttribute('type'),'password');
+  assert.deepEqual(await fx(()=>window.calls.find(c=>c[1]==='app-settings-get')),['/usr/local/libexec/woowtech-cockpit-services','app-settings-get','user:alice','omnigent-server.service']);
+  await shot('omnigent-settings-current-1280.png');
+
+  // The stored password is shown only on request and hidden again.
+  await section.getByRole('button',{name:'顯示目前密碼'}).click();
+  await section.locator('.revealed code').getByText('Shown-Secret-1',{exact:true}).waitFor();
+  await section.getByRole('button',{name:'隱藏'}).click();
+  assert.equal(await section.getByText('Shown-Secret-1').count(),0);
+
+  // A short password is refused before anything is sent.
+  await p.locator('#omnigent-admin-password').fill('short');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('密碼至少需要 8 個字元。').waitFor();
+  assert.equal(await p.locator('#omnigent-admin-password').getAttribute('aria-invalid'),'true');
+  assert.equal(await settingsCalls('app-settings-apply'),0);
+
+  // Nothing changed: nothing is sent.
+  await p.locator('#omnigent-admin-password').fill('');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('設定沒有變更。').waitFor();
+  assert.equal(await settingsCalls('app-settings-apply'),0);
+
+  // A refusal of the package is explained next to its field.
+  await fx(()=>{window.fx.next={ok:false,code:'mcp-path',field:'mcp_public_base_url',message:'give the deployment base without /mcp'};});
+  await p.locator('#omnigent-mcp-public-base-url').fill('https://agents.example.com/omnigent/mcp');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('請填部署的基底網址，不要在最後加上 /mcp。').waitFor();
+  assert.equal(await p.locator('#omnigent-mcp-public-base-url').getAttribute('aria-invalid'),'true');
+  await p.locator('#omnigent-mcp-public-base-url').fill('');
+
+  // Password and URL: sent on stdin only, applied in the background, then reported.
+  await p.locator('#omnigent-admin-password').fill('Typed-Password-9');
+  await p.locator('#omnigent-base-url').fill(' https://omni.example.com ');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText(/正在套用/).waitFor();
+  const confirmText=dialogs.at(-1);
+  assert.match(confirmText,/對外網址：（空白） → https:\/\/omni\.example\.com/);
+  assert.match(confirmText,/管理員密碼：設定新密碼/);
+  assert.match(confirmText,/重新啟動 Omnigent 伺服器/);
+  assert.doesNotMatch(confirmText,/Typed-Password-9/);
+  const [verb,stdin]=await fx(()=>window.inputs.at(-1));
+  assert.equal(verb,'app-settings-apply');
+  assert.deepEqual(JSON.parse(stdin),{base_url:'https://omni.example.com',admin_password:'Typed-Password-9'});
+  assert(await fx(()=>window.calls.every(c=>!c.join(' ').includes('Typed-Password-9'))),'the password must never be in argv');
+  assert.equal(await p.locator('#omnigent-base-url').isDisabled(),true);
+  await fx(()=>{window.fx.result={ok:true,username:'admin',action:'set',password:'current'};});
+  await section.getByText(/rendering/).first().waitFor();
+  assert.equal(await p.locator('img').count(),0);
+  await shot('omnigent-settings-applying-1280.png');
+  await section.getByText('上次套用（2026/12/08 09:01）已完成：對外網址、管理員密碼。').waitFor({timeout:20000});
+  await section.getByText(/已設定「admin」的密碼；這個帳號原本的登入都已失效/).waitFor();
+  assert.equal(await p.locator('#omnigent-base-url').inputValue(),'https://omni.example.com');
+  assert.equal(await p.locator('#omnigent-admin-password').inputValue(),'');
+  assert.equal(await p.locator('#omnigent-base-url').isDisabled(),false);
+  await shot('omnigent-settings-applied-1280.png');
+
+  // Changed inside Omnigent: the page says so and cannot show it.
+  await fx(()=>{window.fx.admin={...window.fx.admin,password:'omnigent'};window.fx.apply={state:'idle'};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText(/密碼已在 Omnigent 內變更，這裡沒有保存它/).waitFor();
+  assert.equal(await section.getByRole('button',{name:'顯示目前密碼'}).count(),0);
+  await shot('omnigent-settings-changed-in-omnigent-1280.png');
+
+  // A failed apply can be run again: {} on stdin.
+  await fx(()=>{window.fx.apply={state:'failed',code:'install-failed',finished_at:'2026-12-08T09:10:00+0800',changes:['features'],log_tail:['install.sh: ERROR: <b>port 8000</b> is already in use']};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText('上次套用（2026/12/08 09:10）失敗：安裝程式停止了。').waitFor();
+  await section.getByText('查看安裝紀錄').click();
+  await section.locator('pre').getByText('install.sh: ERROR: <b>port 8000</b> is already in use',{exact:true}).waitFor();
+  assert.equal(await section.locator('pre b').count(),0);
+  await shot('omnigent-settings-failed-1280.png');
+  await fx(()=>{window.fx.result={ok:true,username:'admin',action:'none',password:'current'};});
+  await section.getByRole('button',{name:'重新套用'}).click();
+  assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
+  await section.getByText(/上次套用（2026\/12\/08 09:01）已完成：功能旗標。/).waitFor({timeout:20000});
+
+  // A replaced secret that is not applied yet, and a missing account: apply the saved settings.
+  for(const [state,label,text] of [['pending','把保存的密碼套用到帳號','這裡保存的密碼還沒套用到「admin」。'],['missing','建立這個管理員帳號','帳號「admin」還不存在。']]){
+    await fx(s=>{window.fx.admin={...window.fx.admin,password:s};window.fx.apply={state:'idle'};},state);
+    await section.getByRole('button',{name:'重新讀取設定'}).click();
+    await section.getByText(text).waitFor();
+    const before=await settingsCalls('app-settings-apply');
+    await section.getByRole('button',{name:label}).click();
+    await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-apply').length>n,before);
+    assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
+    await section.getByText(/已完成/).waitFor({timeout:20000});
+  }
+
+  // Not running: the password state is unknown, the settings stay editable.
+  await fx(()=>{window.fx.admin={ok:false,code:'not-running',error:'omnigent-server is not running'};window.fx.apply={state:'idle'};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText('Omnigent 沒有在執行，暫時無法確認密碼狀態。').waitFor();
+  assert.equal(await p.locator('#omnigent-admin-username').isDisabled(),false);
+
+  // The helper fails (here: a package without settings.py): with settings read before they stay and the
+  // failure is said; on a fresh page the message replaces the form, with a way to ask again.
+  const OLD='這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。';
+  const failGet=()=>p.evaluate(message=>{const spawn=window.cockpit.spawn;window.cockpit.spawn=argv=>{if(argv[1]!=='app-settings-get')return spawn(argv);window.calls.push(argv);let stream=()=>{};const pr=new Promise((_,reject)=>setTimeout(()=>{stream(JSON.stringify({error:message}));reject(Error('exit 1'));},5));pr.stream=fn=>{stream=fn;};pr.input=()=>{};pr.close=()=>{};return pr;};},OLD);
+  await failGet();
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText('無法重新讀取設定：'+OLD).waitFor();
+  assert.equal(await p.locator('#omnigent-admin-username').inputValue(),'admin');
+  await p.reload();await p.getByRole('button',{name:/Omnigent/}).waitFor();await failGet();
+  await p.getByRole('button',{name:/Omnigent/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
+  await section.getByText(OLD).waitFor();
+  assert.equal(await p.locator('#omnigent-admin-username').count(),0);
+  await section.getByRole('button',{name:'重新讀取',exact:true}).waitFor();
+  await shot('omnigent-settings-old-package-1280.png');
+  await p.reload();await p.getByRole('button',{name:/Omnigent/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
+  await section.getByText('「admin」目前使用這裡保存的密碼。').waitFor();
+
+  for(const w of [320,390,768,1440]){await p.setViewportSize({width:w,height:900});assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`no horizontal scroll at ${w}px`);if(w===390)await shot('omnigent-settings-390.png');}
+  await p.evaluate(()=>window.dispatchEvent(new CustomEvent('cockpit-style',{detail:{style:'dark'}})));
+  await p.waitForFunction(()=>document.documentElement.classList.contains('pf-v6-theme-dark'));
+  await p.setViewportSize({width:1280,height:900});await shot('omnigent-settings-dark-1280.png');
+  assert.deepEqual(errors,[]);
+  console.log('PASS Omnigent settings tab: read, reveal, refusals, stdin-only apply with progress, later-change-wins states, run again, other apps unchanged, responsive');
+}finally{await browser.close();await new Promise(r=>server.close(r));}

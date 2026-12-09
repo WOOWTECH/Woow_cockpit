@@ -44,6 +44,8 @@ jobs:
           node --check apps-catalog/theme.js
           node --check apps-catalog/apps.js
           node --check apps-catalog/stacks.js
+          node --check apps-catalog/omnigent-settings.js
+          node --check tests/apps-omnigent-settings.mjs
           node --test tests/stack-plans.mjs
           node --check scripts/capture.mjs
           node --check services/service.js
