@@ -985,9 +985,10 @@ class OwnerRunContract(unittest.TestCase):
         self.addCleanup(lambda: subprocess.run(['kill', '-9', str(left)], stderr=subprocess.DEVNULL))
         time.sleep(0.5)
         self.assertTrue(self.alive(pid), 'a normal end kills nothing')
-        for name, tail, timeout, limit in (('deadline', 'time.sleep(60)\n', 1, 4096),
+        for name, tail, timeout, limit in (('deadline', 'time.sleep(60)\n', 3, 4096),
                                            ('too much output', 'sys.stdout.write("A" * 65536 * 8)\ntime.sleep(60)\n', 30, 4096)):
             with self.subTest(name):
+                pid.unlink()  # the child of this run writes its own
                 stops = self.stops
                 if name == 'deadline':
                     with self.assertRaises(subprocess.TimeoutExpired):
@@ -995,6 +996,7 @@ class OwnerRunContract(unittest.TestCase):
                 else:
                     self.assertIsNone(self.run_owner(start + tail, timeout=timeout, limit=limit)[1])
                 self.assertEqual((self.stops, self.releases), (stops + 1, 1))
+                self.assertTrue(pid.exists(), f'{name}: the command started its child before it was stopped')
                 self.assertTrue(self.gone(pid), f'{name}: what the command started is killed')
 
     def test_a_process_left_holding_the_output_does_not_hold_the_answer(self):
@@ -1108,10 +1110,11 @@ class TerminationContract(unittest.TestCase):
                 '                  lambda: mark("stopped"), lambda: mark("released"))\n')
             helper = subprocess.Popen([sys.executable, '-I', '-c', program, str(manager.__file__), str(pid), str(marker)])
             try:
-                for _ in range(100):
+                for _ in range(300):
                     if pid.exists() and pid.read_text():
                         break
                     time.sleep(0.1)
+                self.assertTrue(pid.exists(), 'the call started its child')
                 started = time.monotonic()
                 helper.send_signal(signal.SIGTERM)
                 self.assertEqual(helper.wait(timeout=20), 128 + signal.SIGTERM)
@@ -1186,7 +1189,7 @@ class OwnerScopeContract(unittest.TestCase):
     def test_the_deadline_kills_the_whole_scope(self):
         pid = Path(self.temp.name) / 'pid'
         with self.assertRaises(subprocess.TimeoutExpired):
-            manager.owner_run(self.scoped(self.daemon(pid, 'time.sleep(60)\n'), 30), None, 2, 4096, self.stop, self.release)
+            manager.owner_run(self.scoped(self.daemon(pid, 'time.sleep(60)\n'), 30), None, 4, 4096, self.stop, self.release)
         self.assertTrue(OwnerRunContract.gone(pid), 'its own session does not save it: the scope is killed')
 
     def test_runtime_max_sec_kills_a_process_that_ignores_sigterm_at_once(self):
