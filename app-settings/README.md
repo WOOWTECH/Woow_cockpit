@@ -33,10 +33,28 @@ Woow_cockpit 的安裝程式（`scripts/manage.py`）**不會**安裝這個資�
    (umask 077 && printf '%s\n' "$REPO" >"$HOME/.config/$APP/package-dir.tmp") && mv -f "$HOME/.config/$APP/package-dir.tmp" "$HOME/.config/$APP/package-dir"
    ```
 5. 讓每個設定真的會生效：
-   - `apply: runtime` 的 env 鍵必須是容器讀得到的（Quadlet `EnvironmentFile=` 指向的檔案），重新啟動列出的服務就生效。
+   - `apply: runtime` 的 env 鍵必須是容器讀得到的（Quadlet `EnvironmentFile=` 指向的檔案），重新啟動列出的服務就生效。引擎用 `try-restart`：使用者停止的應用不會被啟動，下次啟動時才讀到新值。
    - `apply: install` 的 env 鍵由 `install.sh` 讀取並渲染（`quadlet/render-vars` 的 `@@VAR@@`）；引擎寫好 env 檔後執行 `install.argv`。
    - `env_list`（自訂環境變數）存成 env 檔最後的受管理區塊。若主要 env 檔只給安裝程式讀（例如 Pi Agent），請另開一個檔案（`storage.file`），在容器加上 `EnvironmentFile=%h/.config/<app>/<檔名>`，並讓 `install.sh` 在檔案不存在時建立一個空的（權限 0600），因為 podman 遇到不存在的 env 檔會無法啟動。
    - 新的 env 鍵記得加進 `config/<app>.env.example`（含英文註解），例如 Pi Agent 的 `PI_LOG_LEVEL`。
+   - 秘密（密碼、金鑰、Token）依下方「秘密怎麼存」：應用支援時一律用 podman secret。
+
+### 秘密怎麼存
+
+**原則：應用支援從檔案讀取時（`_FILE` 環境變數，或固定讀某個路徑的檔案），一律存成 podman secret，以檔案掛進容器；只有應用不支援時，才存在權限 0600 的 env 檔。** env 檔的值會變成容器的環境變數：應用自己的程序都讀得到（例如 n8n 套件設定 `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`，工作流程的 `$env` 就讀得到），`podman inspect` 也看得到；掛載的 secret 只是一個檔案。
+
+- 清單：`"storage": {"kind": "podman_secret", "name": "<app>-<用途>"}`，不寫 `env`、不需要 `allow_chars`（值原樣保存，只拒絕控制字元）；`restart` 只列掛載這個 secret 的服務。
+- 容器（例：n8n 的 `n8n.container`）：
+  ```ini
+  Secret=n8n-smtp-password,type=mount,target=n8n-smtp-password
+  Environment=N8N_SMTP_PASS_FILE=/run/secrets/n8n-smtp-password
+  ```
+- Quadlet 的 `Secret=` 一定要找得到 secret，而 podman secret 不能是空的：`install.sh` 在 secret 不存在時建立一個隨機的「佔位」secret，加上標籤 `io.woowtech.placeholder=true`：
+  ```bash
+  podman secret exists n8n-smtp-password || head -c 32 /dev/urandom | base64 | podman secret create \
+    --label io.woowtech.app=n8n --label io.woowtech.placeholder=true n8n-smtp-password - >/dev/null
+  ```
+- 引擎：`get` 把佔位 secret 當成「未設定」；設定新值時以 `podman secret create --replace` 從 stdin 寫入（不帶佔位標籤）；清除（`clear`）時**不會刪除** secret，而是換成新的隨機佔位值，`Secret=` 永遠找得到。只看 secret 的標籤，從不讀它的值。
 6. 一次性維護動作（`actions`）寫成套件裡的腳本（例如 `scripts/clear-redis.sh`），引擎在背景以固定參數執行，不經過 shell 字串。
 7. 提供文件：`docs.guide`（繁中說明，可直接用 README）與 `docs.changelog`（CHANGELOG.md）；版本來源 `version`（`VERSION` 檔、CHANGELOG 第一個版本標題、Quadlet 映像標籤或 `git describe`）。
 8. 套件 CI 至少跑一次「全新家目錄」的讀取，確認清單通過引擎驗證：
@@ -60,7 +78,7 @@ Cockpit 端（helper 的應用清單、通用表單頁）是另一個工作項�
 | `quadlet_app` |  | quadlet-lib 的 app 名稱（預設同 `app`），用來判斷「已安裝」（`~/.local/state/woow-quadlet/<名稱>/manifest`）、「安裝程式執行中」（`lock.d`）與待重新啟動的服務（`pending-restart`）。 |
 | `version` |  | 版本來源陣列，依序取第一個有值的：`{"file": "VERSION"}`、`{"changelog": "CHANGELOG.md"}`、`{"image_tag": "quadlet/n8n.container"}`、`{"git": "describe"}`。 |
 | `docs` |  | `guide`、`changelog`（套件內的 `.md` 相對路徑）、`homepage`（https 網址）。 |
-| `units` | 有 runtime 項目或動作要重新啟動時 | 引擎唯一可以重新啟動的服務（`.service`）。不能是範本、使用者工作階段、Podman 本身或引擎自己的服務。主機上沒有載入的（例如 n8n 非佇列模式的 worker）會略過。 |
+| `units` | 有 runtime 項目或動作要重新啟動時 | 引擎唯一可以 `try-restart` 的服務（`.service`）。不能是範本、使用者工作階段、Podman 本身或引擎自己的服務。主機上沒有載入的（例如 n8n 非佇列模式的 worker）與沒有在執行的（使用者停止的）會略過。 |
 | `install` | 有 install 項目時 | `{"argv": ["scripts/install.sh"], "pass_set": false}`。`pass_set` 為 true 時另外傳 `--set KEY=VALUE`（只含變更的 install 項目，從不含密碼）。 |
 | `apply_timeout` |  | 背景套用的上限秒數（60–7200，預設 1800），也就是暫時服務的 `RuntimeMaxSec`。 |
 | `fields` | ✓ | 設定項目（最多 64 個）。 |
@@ -73,9 +91,9 @@ Cockpit 端（helper 的應用清單、通用表單頁）是另一個工作項�
 | `key` | 項目名稱（小寫英數與 `_`），有 HA 選項就用同一個名字。 |
 | `label`、`description` | 繁中標題與說明（說明寫「改了會怎樣、何時生效」）。 |
 | `type` | `text`、`password`、`select`、`boolean`、`number`、`url`、`email`、`env_list`。 |
-| `apply` | `runtime`：寫 env 檔後重新啟動 `restart` 列出的服務。`install`：寫 env 檔後執行安裝程式。`first`：只在第一次安裝時使用，安裝後唯讀。 |
+| `apply` | `runtime`：存好值後 `try-restart` `restart` 列出、正在執行的服務（停止中的不會被啟動）。`install`：寫 env 檔後執行安裝程式。`first`：只在第一次安裝時使用，安裝後唯讀。 |
 | `env` | 存在 env 檔的鍵；可以是陣列（同一個值寫進多個鍵，讀取看第一個），例如 `["GENERIC_TIMEZONE", "TZ"]`。 |
-| `storage` | 預設 `{"kind": "env"}`（`env_list` 預設 `{"kind": "env_block"}`），可加 `file` 指定別的 env 檔；密碼可改 `{"kind": "podman_secret", "name": "<secret 名稱>"}`。 |
+| `storage` | 預設 `{"kind": "env"}`（`env_list` 預設 `{"kind": "env_block"}`），可加 `file` 指定別的 env 檔；密碼在應用支援 `_FILE`／掛載檔案時用 `{"kind": "podman_secret", "name": "<secret 名稱>"}`（見「秘密怎麼存」）。 |
 | `restart` | `runtime` 必填，其他不可填；每個服務都必須列在 `units`。 |
 | `default` | 鍵還沒設定時顯示的值，也會照輸入值的規則檢查。`password` 不可有；`boolean` 與必填的 `select` 必須有。 |
 | `required` | 不能是空值（`boolean`、`env_list` 不適用）。 |
@@ -92,7 +110,7 @@ Cockpit 端（helper 的應用清單、通用表單頁）是另一個工作項�
 | `deny`、`max_items` | `env_list` 不可設定的變數名稱樣式（fnmatch）與筆數上限。 |
 | `companions` | 同時寫入的另一個鍵：值不是空的時寫 `if_set`，空的時寫 `if_empty`（`null`＝移除該鍵）。例：n8n 有 SMTP 主機才設 `N8N_EMAIL_MODE=smtp`。 |
 
-維護動作（`actions[]`）：`id`、`label`、`description`、`confirm`（要求 `{"confirm": true}`）、`argv`（套件內腳本，`.sh` 用 bash、`.py` 用 `python3 -I`）、`restart`（腳本成功後重新啟動）、`timeout`（秒，預設 600）、`available_when`（`{"env": 鍵, "in": [值…], "default": 鍵不存在時的值, "note": 不能用時的說明}`）、`group`。
+維護動作（`actions[]`）：`id`、`label`、`description`、`confirm`（要求 `{"confirm": true}`）、`argv`（套件內腳本，`.sh` 用 bash、`.py` 用 `python3 -I`）、`restart`（腳本成功後 `try-restart`，只重新啟動正在執行的）、`timeout`（秒，預設 600）、`available_when`（`{"env": 鍵, "in": [值…], "default": 鍵不存在時的值, "note": 不能用時的說明}`）、`group`。
 
 ## 協定（Cockpit helper ↔ 套件）
 
@@ -119,7 +137,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
  "installed": true,
  "fields": [{"key": "smtp_password", "label": "SMTP 密碼", "description": "…", "type": "password", "group": "app",
              "apply": "runtime", "required": false, "readonly": false, "maxlength": 1024, "clearable": true,
-             "restart": ["n8n.service", "n8n-worker.service", "n8n-webhook.service"], "env": "N8N_SMTP_PASS"}, …],
+             "restart": ["n8n.service"]}, …],
  "values": {"timezone": "Asia/Taipei", "smtp_port": 465, "smtp_ssl": true, "smtp_password": {"set": true},
             "env_vars": [{"name": "N8N_DEFAULT_LOCALE", "value": "zh-TW"}]},
  "problems": {"smtp_ssl": "not-a-boolean"},
@@ -132,7 +150,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
  "pending_restart": ["n8n.service"]}
 ```
 
-- `values`：密碼永遠只有 `{"set": true|false}`；鍵沒設定時給 `default`；`env_list` 的值會顯示（與 HA 相同，說明裡要提醒不要放金鑰）。
+- `values`：密碼永遠只有 `{"set": true|false}`（podman secret 不存在或是佔位值時為 false）；鍵沒設定時給 `default`；`env_list` 的值會顯示（與 HA 相同，說明裡要提醒不要放金鑰）。
 - `problems`：env 檔裡現有的值有問題（`not-an-option`、`not-a-number`、`not-a-boolean`、`invalid-value`、`inconsistent`、`env-block-invalid`、`secret-unknown`），頁面照原值顯示並提示，使用者沒動的項目不會被改寫。
 - `readonly`：`first` 項目在套件安裝後為 true。
 - `apply.state`：`idle`、`queued`、`running`（附最後 12 行紀錄）、`succeeded`、`failed`（附最後 40 行紀錄）、`interrupted`（背景服務已不在，例如重新開機）。時間格式 `2026-12-09T10:15:00+0800`（與 PR #30 相同）。
@@ -148,7 +166,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
   systemd-run --user --quiet --collect --unit=<app>-settings-apply.service --property=RuntimeMaxSec=<apply_timeout> \
     --description="Apply <app> settings (<id>)" -- /usr/bin/python3 -I <套件>/scripts/lib/woow_app_settings.py run
   ```
-  背景作業：有 install 項目就先執行安裝程式；再 `systemctl --user restart` runtime 項目宣告且主機上已載入的服務，並確認沒有進入 failed。同一次套用同時有 install 與 runtime 項目時，服務可能重新啟動兩次。
+  背景作業：有 install 項目就先執行安裝程式；再對 runtime 項目宣告、主機上已載入且**正在執行**的服務做 `systemctl --user try-restart`（維護動作的 `restart` 清單也一樣），並確認沒有進入 failed。使用者停止的應用不會被啟動（引擎從不 `start`／`restart`），下次啟動時才讀到新值。同一次套用同時有 install 與 runtime 項目時，順序固定是「安裝程式 → try-restart runtime 服務」；安裝程式自己也可能重新啟動同一個服務，所以這種少見情況下服務會重新啟動兩次，這是接受的取捨。
 - 無法啟動背景作業時（`start-failed`）新值已經存好，`{}` 可以再試。
 
 ### 錯誤碼
@@ -176,10 +194,10 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ## 安全規則
 
 - 引擎只以應用擁有者身分執行；root 的 helper 不讀寫擁有者家目錄裡的檔案，也不執行套件程式。
-- 秘密只從 stdin 進來：不出現在命令列參數、環境變數、狀態檔、紀錄或 `get` 的輸出。podman secret 的值經由 `podman secret create … -` 的 stdin。
+- 秘密只從 stdin 進來：不出現在命令列參數、環境變數、狀態檔、紀錄或 `get` 的輸出。podman secret 的值經由 `podman secret create … -` 的 stdin；引擎從不讀回 secret 的值，也從不刪除 secret（清除＝換成佔位值）。應用支援時優先用 podman secret＋`_FILE`／掛載檔案，env 檔（0600）只給不支援的應用。
 - env 檔維持 0600，以「暫存檔 → fsync → rename」原子性改寫；保留註解、不認得的行與順序，只改設定到的鍵（重複的鍵只留第一個位置，與 quadlet-lib 的 `ql_env_set` 相同）；拒絕符號連結、不屬於這個帳號的檔案，以及讀取後被別的程式改過的檔案。
 - `env_list` 只寫在檔尾的受管理區塊（`# BEGIN woow-app-settings <key>` … `# END woow-app-settings <key>`），不能設定其他項目、companions、`deny`、`PATH`／`HOME`／`LD_*`，也不能設定區塊外已經有的鍵。
-- 只重新啟動清單宣告的服務，且只限主機上已載入的；從不重新啟動工作階段、Podman 或引擎自己的服務。
+- 只對清單宣告、主機上已載入且正在執行的服務做 `try-restart`；從不 `start`（停止的應用維持停止），也從不動工作階段、Podman 或引擎自己的服務。
 - 腳本以固定參數執行（`.sh` 用 bash），不經過 shell 字串，工作目錄是套件目錄；逾時會結束整個行程群組。
 - 文件只讀套件內的一般檔案（不跟隨符號連結），最多 256 KiB；頁面必須以純文字（textContent）呈現，不能當 HTML。
 - 同一時間只有一個套用：`~/.local/state/<app>/settings.lock`，加上背景服務名稱本身，以及 quadlet-lib 的安裝鎖。
@@ -189,4 +207,4 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 
 本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；`VERSIONS` 必須登記目前引擎的 SHA-256。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
 
-套件端：釘住引擎 SHA-256、全新家目錄的 `get`，以及（有實機時）改一個 runtime 項目後確認 env 檔內容與權限、只有宣告的服務重新啟動、應用確實套用新值。
+套件端：釘住引擎 SHA-256、全新家目錄的 `get`，以及（有實機時）改一個 runtime 項目後確認 env 檔內容與權限、只有宣告且正在執行的服務重新啟動、停止中的應用沒有被啟動、應用確實套用新值。

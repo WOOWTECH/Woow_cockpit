@@ -56,10 +56,13 @@ if tool == 'systemctl':
         if prop == 'LoadState':
             print('loaded' if unit in state.get('loaded', []) else 'not-found')
         else:
-            print('failed' if unit in state.get('failed', []) else 'active')
+            print('failed' if unit in state.get('failed', []) else
+                  'inactive' if unit in state.get('inactive', []) else 'active')
         sys.exit(0)
-    if words[0] == 'restart':
+    if words[0] in ('restart', 'try-restart'):
         print('systemctl: restarted ' + ' '.join(words[1:]))
+        state['failed'] = state.get('failed', []) + [u for u in words[1:] if u in state.get('fail_on_restart', [])]
+        save()
         sys.exit(state.get('restart_exit', 0))
     sys.exit(0)
 if tool == 'systemd-run':
@@ -73,18 +76,23 @@ if tool == 'systemd-run':
             subprocess.run(args[args.index('--') + 1:], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
     sys.exit(0)
 if tool == 'podman':
+    secrets = state.setdefault('secrets', {})  # name -> labels
     if args[:2] == ['secret', 'create']:
         record(stdin=sys.stdin.read())
         if state.get('secret_exit'):
             sys.exit(state['secret_exit'])
-        state.setdefault('secrets', []).append(args[-2])
+        labels = dict(args[i + 1].split('=', 1) for i, word in enumerate(args) if word == '--label')
+        secrets[args[-2]] = labels
         save()
         sys.exit(0)
     record()
     if args[:2] == ['secret', 'inspect']:
-        sys.exit(0 if args[-1] in state.get('secrets', []) else 125)
+        if args[-1] not in secrets:
+            sys.exit(125)
+        print(json.dumps([{'ID': 'f00d', 'Spec': {'Name': args[-1], 'Labels': secrets[args[-1]]}}], indent=4))
+        sys.exit(0)
     if args[:2] == ['secret', 'rm']:
-        state['secrets'] = [name for name in state.get('secrets', []) if name != args[-1]]
+        secrets.pop(args[-1], None)
         save()
     sys.exit(0)
 record()
@@ -95,8 +103,10 @@ sys.exit(1)
 '''
 
 FAKE_SCRIPT = '''#!/bin/bash
-# Records its argv, working directory and WOOW_SETTINGS_CHANGES; exits with the number in $HOME/{name}-exit.
+# Records its argv, working directory and WOOW_SETTINGS_CHANGES (and its turn in the shim log); exits with the number
+# in $HOME/{name}-exit.
 printf '%s|%s|%s\\n' "$*" "$PWD" "${{WOOW_SETTINGS_CHANGES-}}" >>"$HOME/{name}-calls"
+printf '{{"tool": "{name}", "argv": []}}\\n' >>"$SHIM_LOG"
 echo "{name}: rendering units <b>"
 code=0
 [[ -f $HOME/{name}-exit ]] && code=$(<"$HOME/{name}-exit")
@@ -552,9 +562,15 @@ class Commands(unittest.TestCase):
         for text in stdout:
             self.assertNotIn(secret, json.dumps(text, ensure_ascii=False))
 
+    def restarts(self):
+        """Every systemctl call that restarts or starts something, in order."""
+        return [c['argv'] for c in self.p.calls('systemctl') if {'restart', 'try-restart', 'start'} & set(c['argv'])]
+
     def test_get_describes_fields_values_actions_and_docs_without_secrets(self):
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.app': 'n8n'}})
         with open(self.p.env_file, 'a', encoding='utf-8') as handle:
-            # a hand-edited value with a line separator: still one stdout line (the helper uses splitlines())
+            # a stale password line nobody reads any more, and a hand-edited value with a line separator: still one
+            # stdout line (the helper uses splitlines())
             handle.write(f'N8N_SMTP_PASS={SECRET}\nN8N_SMTP_PORT=587\nN8N_SMTP_SSL=yes\nN8N_SMTP_USER=ops{LS}x\n')
         code, data = self.p.run('get')
         self.assertEqual(code, 0)
@@ -575,7 +591,7 @@ class Commands(unittest.TestCase):
                           'readonly': False, 'default': 'Asia/Taipei', 'env': 'GENERIC_TIMEZONE'})
         self.assertEqual(len(timezone['options']), 8)
         password = next(f for f in data['fields'] if f['key'] == 'smtp_password')
-        self.assertEqual((password['clearable'], password['restart']), (True, N8N_UNITS))
+        self.assertEqual((password['clearable'], password['restart'], 'env' in password), (True, ['n8n.service'], False))
         self.assertNotIn('pattern', next(f for f in data['fields'] if f['key'] == 'smtp_host'))
         self.assertEqual(data['actions'], [{'id': 'clear-redis', 'label': '清除 Redis 快取',
                                             'description': N8N['actions'][0]['description'], 'group': 'app',
@@ -585,9 +601,15 @@ class Commands(unittest.TestCase):
         self.assertEqual(data['docs'], {'guide': 'README.zh-TW.md', 'homepage': 'https://github.com/WOOWTECH/Woow_podman_n8n'})
         (self.p.pkg / 'VERSION').write_text('\n2.43.6-2\n')
         self.assertEqual(self.p.run('get')[1]['package_version'], '2.43.6-2')
-        self.assertEqual((self.p.calls('systemd-run'), self.p.calls('podman')), ([], []))  # get changes nothing
+        # get changes nothing, and asks podman about the secret without --showsecret
+        self.assertEqual((self.p.calls('systemd-run'), [c['argv'] for c in self.p.calls('podman')]),
+                         ([], [['secret', 'inspect', 'n8n-smtp-password']] * 2))
+        # A placeholder the package created so that Quadlet's Secret= resolves is not a password someone set.
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.app': 'n8n',
+                                                                         'io.woowtech.placeholder': 'true'}})
+        self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
 
-    def test_runtime_apply_writes_the_env_file_then_restarts_the_declared_units_that_exist(self):
+    def test_runtime_apply_writes_the_values_then_try_restarts_the_declared_units_that_exist(self):
         self.p.set_shim(loaded=['n8n.service'])  # regular mode: no worker or webhook processor on this host
         code, data = self.apply({'set': {'log_level': 'debug', 'smtp_host': 'smtp.example.com', 'smtp_password': SECRET,
                                          'smtp_sender': 'n8n <noreply@example.com>', 'smtp_ssl': True, 'smtp_port': 465.0}})
@@ -597,17 +619,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(data['changes'], ['log_level', 'smtp_host', 'smtp_password', 'smtp_sender', 'smtp_ssl', 'smtp_port'])
         text = self.p.env_file.read_text(encoding='utf-8')
         self.assertTrue(text.startswith(N8N_ENV))  # every earlier line kept, in order
-        self.assertEqual(text[len(N8N_ENV):].splitlines(), [
-            'N8N_LOG_LEVEL=debug', 'N8N_SMTP_HOST=smtp.example.com', 'N8N_EMAIL_MODE=smtp', f'N8N_SMTP_PASS={SECRET}',
+        self.assertEqual(text[len(N8N_ENV):].splitlines(), [  # the password is not in the env file
+            'N8N_LOG_LEVEL=debug', 'N8N_SMTP_HOST=smtp.example.com', 'N8N_EMAIL_MODE=smtp',
             'N8N_SMTP_SENDER=n8n <noreply@example.com>', 'N8N_SMTP_SSL=true', 'N8N_SMTP_PORT=465'])
         self.assertEqual(stat.S_IMODE(self.p.env_file.stat().st_mode), 0o600)
+        create = next(c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create'])
+        self.assertEqual((create['argv'], create['stdin']),
+                         (['secret', 'create', '--replace', '--label', 'io.woowtech.app=n8n', 'n8n-smtp-password', '-'],
+                          SECRET))
         run = next(c for c in self.p.calls('systemd-run'))
         self.assertEqual(run['argv'][:8], ['--user', '--quiet', '--collect', '--unit=n8n-settings-apply.service',
                                            '--property=RuntimeMaxSec=1800',
                                            f'--description=Apply n8n settings ({data["id"]})', '--', sys.executable])
         self.assertEqual(run['argv'][8:], ['-I', str((self.p.pkg / 'scripts/lib/woow_app_settings.py').resolve()), 'run'])
-        restarts = [c['argv'] for c in self.p.calls('systemctl') if 'restart' in c['argv']]
-        self.assertEqual(restarts, [['--user', 'restart', 'n8n.service']])
+        self.assertEqual(self.restarts(), [['--user', 'try-restart', 'n8n.service']])
         status = self.p.status()
         self.assertEqual({k: status[k] for k in ('id', 'kind', 'state', 'changes', 'install', 'restart')},
                          {'id': data['id'], 'kind': 'settings', 'state': 'succeeded', 'changes': data['changes'],
@@ -624,14 +649,38 @@ class Commands(unittest.TestCase):
         # The same values again: nothing to do. A blank password keeps the stored one.
         code, data = self.apply({'set': {'log_level': 'debug', 'smtp_password': '', 'smtp_port': 465}})
         self.assertEqual((code, data['code']), (1, 'no-change'))
-        # Clearing the host removes the companion key as well; clearing the password removes its line.
+        # Clearing the host removes the companion key as well. Clearing the password never removes its podman secret
+        # (n8n's Secret= line must resolve): a random placeholder replaces it.
         code, data = self.apply({'set': {'smtp_host': ''}, 'clear': ['smtp_password']})
         self.assertEqual(data['changes'], ['smtp_host', 'smtp_password'])
         text = self.p.env_file.read_text(encoding='utf-8')
         self.assertIn('\nN8N_SMTP_HOST=\n', text)
         self.assertNotIn('N8N_EMAIL_MODE', text)
-        self.assertNotIn('N8N_SMTP_PASS', text)
+        placeholder = [c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create']][-1]
+        self.assertEqual(placeholder['argv'], ['secret', 'create', '--replace', '--label', 'io.woowtech.app=n8n', '--label',
+                                               'io.woowtech.placeholder=true', 'n8n-smtp-password', '-'])
+        self.assertGreaterEqual(len(placeholder['stdin']), 32)
+        self.assertNotEqual(placeholder['stdin'], SECRET)
+        self.assertNotIn(['secret', 'rm', 'n8n-smtp-password'], [c['argv'] for c in self.p.calls('podman')])
         self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
+        self.assertEqual(self.apply({'clear': ['smtp_password']})[1]['code'], 'no-change')  # nothing left to clear
+
+    def test_runtime_changes_never_start_an_app_the_owner_stopped(self):
+        self.p.set_shim(loaded=N8N_UNITS, inactive=N8N_UNITS)  # n8n is stopped
+        code, data = self.apply({'set': {'log_level': 'debug'}})
+        self.assertEqual((code, data['restart']), (0, N8N_UNITS))
+        self.assertEqual(self.restarts(), [])  # no try-restart, no restart, no start
+        self.assertEqual(self.p.status()['state'], 'succeeded')
+        self.assertIn('N8N_LOG_LEVEL=debug', self.p.env_file.read_text(encoding='utf-8'))  # read at the next start
+        log = (self.p.state / 'settings-apply.log').read_text(encoding='utf-8')
+        self.assertIn('skipped n8n.service: not running; it reads the new settings when it is started', log)
+        # Only what runs is restarted, with try-restart; install fields run the installer first, then that.
+        self.p.set_shim(loaded=N8N_UNITS, inactive=['n8n-worker.service'])
+        code, data = self.apply({'set': {'timezone': 'UTC', 'log_level': 'warn'}})
+        self.assertEqual((code, data['install'], data['restart']), (0, True, N8N_UNITS))
+        self.assertEqual(self.restarts(), [['--user', 'try-restart', 'n8n.service', 'n8n-webhook.service']])
+        order = [c['tool'] for c in self.p.calls() if c['tool'] == 'install' or 'try-restart' in c['argv']]
+        self.assertEqual(order, ['install', 'systemctl'])
 
     def test_install_fields_run_the_installer_after_the_env_file_is_written(self):
         code, data = self.apply({'set': {'timezone': 'Asia/Tokyo'}})
@@ -639,13 +688,13 @@ class Commands(unittest.TestCase):
         text = self.p.env_file.read_text(encoding='utf-8')
         self.assertIn('\nGENERIC_TIMEZONE=Asia/Tokyo\nTZ=Asia/Tokyo\n', text)
         self.assertEqual(self.p.script_calls('install'), [f'|{self.p.pkg.resolve()}|timezone'])
-        self.assertEqual([c for c in self.p.calls('systemctl') if 'restart' in c['argv']], [])
+        self.assertEqual(self.restarts(), [])  # the installer restarts what it changed
         self.assertEqual(self.p.status()['state'], 'succeeded')
-        # install + runtime in one apply: the installer first, then the restarts
+        # install + runtime in one apply: the installer first, then a try-restart of the runtime units only
         code, data = self.apply({'set': {'timezone': 'UTC', 'log_level': 'warn'}})
         self.assertEqual((data['install'], data['restart']), (True, N8N_UNITS))
         self.assertEqual(len(self.p.script_calls('install')), 2)
-        self.assertEqual(sum('restart' in c['argv'] for c in self.p.calls('systemctl')), 1)
+        self.assertEqual(self.restarts(), [['--user', 'try-restart', *N8N_UNITS]])
         # pass_set: --set KEY=VALUE of the changed install fields
         manifest = copy.deepcopy(N8N)
         manifest['install']['pass_set'] = True
@@ -673,9 +722,14 @@ class Commands(unittest.TestCase):
         self.assertEqual(len(self.p.script_calls('install')), 2)
         code, data = self.apply({})  # nothing failed any more
         self.assertEqual((code, data['code']), (1, 'no-change'))
-        # a failed restart
-        self.p.set_shim(loaded=N8N_UNITS, failed=['n8n.service'], restart_exit=1)
+        # a unit that fails after its try-restart (systemctl itself succeeded), and a try-restart that fails
+        self.p.set_shim(loaded=N8N_UNITS, fail_on_restart=['n8n.service'])
         self.apply({'set': {'log_level': 'error'}})
+        status = self.p.status()
+        self.assertEqual((status['state'], status['code']), ('failed', 'restart-failed'))
+        self.assertIn('n8n.service', status['error'])
+        self.p.set_shim(loaded=N8N_UNITS, restart_exit=1)
+        self.apply({'set': {'log_level': 'warn'}})
         self.assertEqual((self.p.status()['state'], self.p.status()['code']), ('failed', 'restart-failed'))
 
     def test_a_run_that_could_not_start_keeps_the_values_and_runs_again(self):
@@ -850,21 +904,21 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.p.run('doc', 'changelog')[1]['code'], 'doc-missing')
         self.assertNotIn('changelog', self.p.run('get')[1]['docs'])
 
-    def test_podman_secret_storage_takes_the_value_on_stdin_only(self):
-        manifest = copy.deepcopy(N8N)
-        password = next(f for f in manifest['fields'] if f['key'] == 'smtp_password')
-        del password['env'], password['allow_chars']
-        password['storage'] = {'kind': 'podman_secret', 'name': 'n8n-smtp-password'}
-        self.p.write_manifest(manifest)
+    def test_podman_secret_passwords_take_the_value_on_stdin_only(self):
+        self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})  # no secret yet
+        # the package created a placeholder so that n8n's Secret= line resolves: still not set, nothing to clear
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.placeholder': 'true'}})
         self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
-        code, data = self.apply({'set': {'smtp_password': ' ' + SECRET + ' '}})
-        self.assertEqual((code, data['changes']), (0, ['smtp_password']))
+        self.assertEqual(self.apply({'clear': ['smtp_password']})[1]['code'], 'no-change')
+        code, data = self.apply({'set': {'smtp_password': ' ' + SECRET + ' '}})  # kept exactly, blanks included
+        self.assertEqual((code, data['changes'], data['restart']), (0, ['smtp_password'], ['n8n.service']))
         create = next(c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create'])
         self.assertEqual(create['argv'], ['secret', 'create', '--replace', '--label', 'io.woowtech.app=n8n',
                                           'n8n-smtp-password', '-'])
         self.assertEqual(create['stdin'], ' ' + SECRET + ' ')
         self.assertNotIn('N8N_SMTP_PASS', self.p.env_file.read_text(encoding='utf-8'))
         self.assert_no_secret_anywhere(SECRET, [data])
+        self.assertEqual(self.restarts(), [['--user', 'try-restart', 'n8n.service']])
         self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': True})
         self.p.set_shim(**{**self.p.shim(), 'secret_exit': 1})
         code, data = self.apply({'set': {'smtp_password': 'another-one', 'log_level': 'debug'}})
@@ -872,8 +926,30 @@ class Commands(unittest.TestCase):
         self.assertNotIn('N8N_LOG_LEVEL', self.p.env_file.read_text(encoding='utf-8'))  # nothing else was changed
         self.p.set_shim(**{**self.p.shim(), 'secret_exit': 0})
         code, data = self.apply({'clear': ['smtp_password']})
+        self.assertEqual((code, data['changes']), (0, ['smtp_password']))
+        self.assertEqual(self.p.shim()['secrets']['n8n-smtp-password'],
+                         {'io.woowtech.app': 'n8n', 'io.woowtech.placeholder': 'true'})  # replaced, never removed
+        self.assertNotIn('rm', [c['argv'][1] for c in self.p.calls('podman')])
+        self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
+
+    def test_env_stored_passwords_stay_in_the_0600_env_file_and_out_of_every_output(self):
+        manifest = copy.deepcopy(N8N)  # for an app without a _FILE variable: the env file, mode 0600
+        password = next(f for f in manifest['fields'] if f['key'] == 'smtp_password')
+        del password['storage']
+        password.update(env='N8N_SMTP_PASS', allow_chars=' "\'\\$`%')
+        self.p.write_manifest(manifest)
+        code, data = self.apply({'set': {'smtp_password': SECRET}})
+        self.assertEqual((code, data['changes']), (0, ['smtp_password']))
+        self.assertTrue(self.p.env_file.read_text(encoding='utf-8').endswith(f'\nN8N_SMTP_PASS={SECRET}\n'))
+        self.assertEqual(stat.S_IMODE(self.p.env_file.stat().st_mode), 0o600)
+        self.assertEqual(self.p.calls('podman'), [])
+        got = self.p.run('get')[1]
+        self.assertEqual(got['values']['smtp_password'], {'set': True})
+        self.assert_no_secret_anywhere(SECRET, [data, got])
+        self.assertEqual(self.apply({'set': {'smtp_password': SECRET}})[1]['code'], 'no-change')
+        code, data = self.apply({'clear': ['smtp_password']})
         self.assertEqual(code, 0, data)
-        self.assertIn(['secret', 'rm', 'n8n-smtp-password'], [c['argv'] for c in self.p.calls('podman')])
+        self.assertNotIn('N8N_SMTP_PASS', self.p.env_file.read_text(encoding='utf-8'))
         self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
 
     def test_missing_symlinked_or_foreign_files_are_refused(self):
@@ -946,8 +1022,15 @@ class PiAgentPackage(unittest.TestCase):
         code, data = self.p.run('action', 'reset-video-tools', stdin={'confirm': True})
         self.assertEqual(code, 0, data)
         self.assertEqual(len(self.p.script_calls('reset-video-tools')), 1)
-        restarts = [c['argv'] for c in self.p.calls('systemctl') if 'restart' in c['argv']]
-        self.assertEqual(restarts[-1], ['--user', 'restart', 'pi-web.service'])
+        restarts = [c['argv'] for c in self.p.calls('systemctl') if {'restart', 'try-restart', 'start'} & set(c['argv'])]
+        self.assertEqual(restarts[-1], ['--user', 'try-restart', 'pi-web.service'])  # the action's restart list too
+        self.assertEqual(self.p.status()['state'], 'succeeded')
+        # pi-web stopped by its owner: the action runs, nothing is started
+        self.p.set_shim(loaded=['pi-web.service'], inactive=['pi-web.service'])
+        self.assertEqual(self.p.run('action', 'reset-video-tools', stdin={'confirm': True})[0], 0)
+        self.assertEqual(len(self.p.script_calls('reset-video-tools')), 2)
+        after = [c['argv'] for c in self.p.calls('systemctl') if {'restart', 'try-restart', 'start'} & set(c['argv'])]
+        self.assertEqual(after, restarts)  # no new restart or start
         self.assertEqual(self.p.status()['state'], 'succeeded')
 
 

@@ -105,14 +105,13 @@
     {
       "key": "smtp_password",
       "label": "SMTP 密碼",
-      "description": "SMTP 驗證密碼，存在權限 0600 的設定檔，不會顯示。留空表示不變更。",
+      "description": "SMTP 驗證密碼。存成 podman secret（n8n-smtp-password），n8n 經由 N8N_SMTP_PASS_FILE 讀取掛載的檔案，工作流程的 $env 讀不到；不會顯示。留空表示不變更。儲存後會重新啟動 n8n。",
       "type": "password",
       "maxlength": 1024,
-      "allow_chars": " \"'\\$`%",
       "clearable": true,
+      "storage": {"kind": "podman_secret", "name": "n8n-smtp-password"},
       "apply": "runtime",
-      "env": "N8N_SMTP_PASS",
-      "restart": ["n8n.service", "n8n-worker.service", "n8n-webhook.service"]
+      "restart": ["n8n.service"]
     },
     {
       "key": "smtp_sender",

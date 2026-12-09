@@ -9,9 +9,10 @@ its service helper as the app's owner, never as root:
   settings.py get                    the fields, their values (a secret only as {"set": bool}), the actions, the
                                      documents and the state of the last background run
   settings.py apply                  stdin {"set": {key: value}, "clear": [key], "confirm": [key]}: check it, store
-                                     the values (env file, mode 0600, or a podman secret), then restart the units the
-                                     fields declare or run the package installer in the transient user unit
-                                     <app>-settings-apply.service; {} runs the last failed or interrupted run again
+                                     the values (a podman secret, or the env file, mode 0600), then, in the transient
+                                     user unit <app>-settings-apply.service, run the package installer for install
+                                     fields and try-restart the units runtime fields declare (a stopped app stays
+                                     stopped); {} runs the last failed or interrupted run again
   settings.py action <id>            stdin {"confirm": true}: run a declared maintenance action the same way
   settings.py doc guide|changelog    a Markdown document of the package (at most 256 KiB)
   settings.py run                    (internal) the background run started by systemd-run
@@ -42,7 +43,7 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-ENGINE_VERSION = '2.0.0'
+ENGINE_VERSION = '2.0.1'
 PROTOCOL = 2
 MAX_INPUT = 64 * 1024
 MAX_MANIFEST = 256 * 1024
@@ -117,6 +118,12 @@ STATUS_KEYS = ('id', 'kind', 'action', 'changes', 'install', 'restart', 'again',
                'started_at', 'finished_at', 'exit_code', 'code', 'error', 'log_tail')
 PLAN_KEYS = ('kind', 'action', 'changes', 'install', 'restart')
 RUN_STATES = ('idle', 'queued', 'running', 'succeeded', 'failed', 'interrupted')
+# Units try-restart acts on; any other state (inactive, failed, ...) is left alone and reads the new settings when the
+# owner starts the app again.
+RUNNING_STATES = ('active', 'activating', 'reloading', 'refreshing')
+# A podman secret a package created only because a Quadlet Secret= line must resolve and secrets cannot be empty:
+# get reports it as not set, and clearing a secret replaces it with a new one instead of removing it.
+PLACEHOLDER_LABEL = 'io.woowtech.placeholder'
 STATUS_FILE, REQUEST_FILE, LOG_FILE, LOCK_FILE = ('settings-apply.json', 'settings-request.json',
                                                   'settings-apply.log', 'settings.lock')
 MISSING = object()
@@ -997,9 +1004,19 @@ class Context:
         code, out, _ = self.call(['systemctl', '--user', 'show', f'--property={name}', '--value', unit], timeout=30)
         return out.strip() if code == 0 else ''
 
-    def secret_exists(self, name):
-        code, _, _ = self.call(['podman', 'secret', 'inspect', '--format', '{{.ID}}', name], timeout=30)
-        return None if code in (124, 127) else code == 0
+    def secret_set(self, name):
+        """True when the podman secret holds a value someone set; False when it is missing or a package placeholder
+        (label io.woowtech.placeholder=true); None when podman does not answer. Never asks for the value."""
+        code, out, _ = self.call(['podman', 'secret', 'inspect', name], timeout=30)
+        if code in (124, 127):
+            return None
+        if code != 0:
+            return False
+        try:
+            labels = (json.loads(out)[0].get('Spec') or {}).get('Labels') or {}
+        except (ValueError, IndexError, AttributeError, TypeError):
+            return None
+        return labels.get(PLACEHOLDER_LABEL) != 'true'
 
     def env_files(self):
         """{relative path: EnvFile} of every env file the manifest uses; the main one must exist."""
@@ -1052,8 +1069,8 @@ def field_value(ctx, field, files):
     """(value for get, problem or None)."""
     storage = field['storage']
     if storage['kind'] == 'podman_secret':
-        exists = ctx.secret_exists(storage['name'])
-        return {'set': bool(exists)}, (None if exists is not None else 'secret-unknown')
+        state = ctx.secret_set(storage['name'])
+        return {'set': bool(state)}, (None if state is not None else 'secret-unknown')
     env = files[storage['file']]
     if storage['kind'] == 'env_block':
         try:
@@ -1279,7 +1296,7 @@ def cmd_apply(ctx):
         files = ctx.env_files()  # read under the lock; save() still refuses a file changed since this read
         if not wanted and not clear:
             return again(ctx, files)
-        changes, secret_writes, secret_removals = [], [], []
+        changes, secret_writes = [], []  # secret_writes: (field, value, placeholder)
         for key, value in wanted.items():
             field, storage = fields[key], fields[key]['storage']
             if field['type'] == 'password':
@@ -1289,7 +1306,7 @@ def cmd_apply(ctx):
                     continue  # a blank password keeps the stored one
                 value = normalize(field, value, reserved=manifest['reserved'], outside=frozenset())
                 if storage['kind'] == 'podman_secret':
-                    secret_writes.append((field, value))
+                    secret_writes.append((field, value, False))
                     changes.append(key)
                     continue
             elif field['type'] == 'env_list':
@@ -1320,11 +1337,12 @@ def cmd_apply(ctx):
             if field['required']:
                 raise Refusal('required', f'{label(field)}不能空白。', key)
             if field['storage']['kind'] == 'podman_secret':
-                exists = ctx.secret_exists(field['storage']['name'])
-                if exists is None:
+                state = ctx.secret_set(field['storage']['name'])
+                if state is None:
                     raise Refusal('secret-failed', f'無法確認{label(field)}的 podman secret，沒有做任何變更。', key)
-                if exists:
-                    secret_removals.append(field)
+                if state:
+                    # Never removed: a Quadlet Secret= line must resolve. A random placeholder replaces the value.
+                    secret_writes.append((field, secrets.token_urlsafe(32), True))
                     changes.append(key)
                 continue
             env = files[field['storage']['file']]
@@ -1342,16 +1360,16 @@ def cmd_apply(ctx):
             if 'confirm_change' in field and key not in confirm:
                 raise Refusal('confirm-required', f'{label(field)}的變更需要再次確認：{field["confirm_change"]}', key)
         # Side effects from here on: the secrets first (the step most likely to fail), then the env files.
-        for field, value in secret_writes:
-            code, _, _ = ctx.call(['podman', 'secret', 'create', '--replace', '--label',
-                                   f'io.woowtech.app={manifest["app"]}', field['storage']['name'], '-'],
+        for field, value, placeholder in secret_writes:
+            labels = ['--label', f'io.woowtech.app={manifest["app"]}']
+            if placeholder:
+                labels += ['--label', f'{PLACEHOLDER_LABEL}=true']
+            code, _, _ = ctx.call(['podman', 'secret', 'create', '--replace', *labels, field['storage']['name'], '-'],
                                   input_text=value, timeout=60)
             if code != 0:
-                raise Refusal('secret-failed', f'無法把{label(field)}存進 podman secret；設定沒有套用。', field['key'])
-        for field in secret_removals:
-            code, _, _ = ctx.call(['podman', 'secret', 'rm', field['storage']['name']], timeout=60)
-            if code != 0:
-                raise Refusal('secret-failed', f'無法移除{label(field)}的 podman secret；設定沒有套用。', field['key'])
+                message = f'無法清除{label(field)}的 podman secret' if placeholder else \
+                    f'無法把{label(field)}存進 podman secret'
+                raise Refusal('secret-failed', f'{message}；設定沒有套用。', field['key'])
         for env in files.values():
             env.save()
         changed = [fields[key] for key in changes]
@@ -1468,25 +1486,29 @@ def run_logged(ctx, argv, log, timeout, extra_env=None):
 
 
 def restart_units(ctx, units, log, deadline):
-    """systemctl --user restart of the declared units that are installed on this host."""
+    """systemctl --user try-restart of the declared units that are installed and running on this host. An app the
+    owner stopped stays stopped (it reads the new settings when it starts again); never systemctl start/restart."""
     manifest = ctx.manifest()
-    loaded = []
+    running = []
     for unit in units:
         if unit not in manifest['units']:
             log.write(f'{now()} skipped {unit}: not a unit of this package version\n')
         elif ctx.unit_property(unit, 'LoadState') != 'loaded':
             log.write(f'{now()} skipped {unit}: not installed on this host\n')
+        elif ctx.unit_property(unit, 'ActiveState') not in RUNNING_STATES:
+            log.write(f'{now()} skipped {unit}: not running; it reads the new settings when it is started\n')
         else:
-            loaded.append(unit)
-    if not loaded:
+            running.append(unit)
+    if not running:
         return
-    log.write(f'{now()} restarting {" ".join(loaded)}\n')
-    code = run_logged(ctx, ['systemctl', '--user', 'restart', *loaded], log, min(600, deadline - time.monotonic()))
+    log.write(f'{now()} try-restart {" ".join(running)}\n')
+    code = run_logged(ctx, ['systemctl', '--user', 'try-restart', *running], log,
+                      min(600, deadline - time.monotonic()))
     if code == 124:
-        raise Refusal('timeout', f'重新啟動 {"、".join(loaded)} 沒有在時間內完成。')
-    failed = [unit for unit in loaded if ctx.unit_property(unit, 'ActiveState') == 'failed']
+        raise Refusal('timeout', f'重新啟動 {"、".join(running)} 沒有在時間內完成。')
+    failed = [unit for unit in running if ctx.unit_property(unit, 'ActiveState') == 'failed']
     if code or failed:
-        raise Refusal('restart-failed', f'重新啟動 {"、".join(failed or loaded)} 失敗，請查看紀錄或「日誌」。')
+        raise Refusal('restart-failed', f'重新啟動 {"、".join(failed or running)} 失敗，請查看紀錄或「日誌」。')
     log.write(f'{now()} restarted\n')
 
 
