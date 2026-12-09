@@ -1,0 +1,599 @@
+/* The app's own settings on its Settings tab (Podman settings protocol 2, app-settings/README.md): a form built from
+   the fields the app's package declares, its maintenance actions and the state of the last background apply. The
+   package checks, stores and applies every value; a secret typed here goes to the service helper's stdin only and
+   is kept in memory until it is sent. Omnigent's protocol 1 page (omnigent-settings.js) keeps its own form. Labels,
+   descriptions, values and logs come from the package and are shown with textContent only. The answer of
+   app-settings-get is shared with the Info (version) and Documents tabs. */
+window.woowPackageSettings = (() => {
+  'use strict';
+  const helper = '/usr/local/libexec/woowtech-cockpit-services';
+  // Apps whose Podman package carries the settings contract, by main service: APP_SETTINGS of
+  // services/service-manager.py (tests/test_services.py compares the two lists).
+  const PACKAGES = ['pi-web.service', 'emqx.service', 'n8n.service', 'nextcloud-app.service', 'odoo.service',
+    'litellm.service', 'hermes-agent.service', 'omnigent-server.service', 'open-design.service', 'code-server.service',
+    'headscale.service', 'woow-cf-tunnel.service', 'woowtechbot.service', 'woow-tailscale.service'];
+  // A background apply is followed every 5 s at first and more calmly the longer the page follows it (an install-mode
+  // change may run an upgrade script for 15 minutes or more); measured with the browser's clock, never against the
+  // host's timestamps. The engine's apply_timeout ends every job, so the page never gives up.
+  // [followed for less than (ms), poll interval (ms)]
+  const POLL_STEPS = [[60000, 5000], [300000, 10000], [900000, 15000], [Infinity, 30000]];
+  const TIMEOUT = { get: 130000, apply: 230000, action: 230000, doc: 70000 };
+  const APPLY = {
+    runtime: '儲存後重新啟動服務生效（已停止的應用不會被啟動，下次啟動時生效）',
+    install: '套用時會重新執行安裝程式並重新啟動服務',
+    first: '只在第一次安裝時使用'
+  };
+  // install.sh starts the app's units like a manual re-install, even when the owner stopped the app. A package may
+  // wrap it differently (the CF Tunnel package only updates a stopped tunnel); its field descriptions say so.
+  const STOPPED_INSTALL = '這項設定要重新執行安裝程式才會生效；應用目前已停止，套用後通常會被啟動（欄位說明另有寫明時以說明為準）。';
+  const PROBLEMS = {
+    'not-an-option': '設定檔裡目前的值不在選項中，請重新選擇。',
+    'not-a-number': '設定檔裡目前的值不是數字，請重新填寫。',
+    'not-a-boolean': '設定檔裡目前的值無法判斷是開或關，請重新設定。',
+    'invalid-value': '設定檔裡目前的值不符合規則，請重新填寫。',
+    'inconsistent': '設定檔裡對應的幾個值不一致；儲存這一項後會統一。',
+    'env-block-invalid': '自訂環境變數區塊的格式不正確；儲存後會重新寫入。',
+    'secret-unknown': '暫時無法確認這個值是否已設定。'
+  };
+  const FAILURES = {
+    'install-failed': '安裝程式停止了', 'action-failed': '維護動作的程式停止了', 'restart-failed': '服務沒有成功重新啟動',
+    timeout: '沒有在時間內完成', 'start-failed': '無法啟動背景套用', 'unknown-action': '這個維護動作已不在目前的套件版本裡'
+  };
+  const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const states = new Map();
+
+  function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
+  function button(text, cls, fn) { const b = el('button', text, cls); b.type = 'button'; b.addEventListener('click', fn); return b; }
+  const key = app => `${app.scope}/${app.main.id}`;
+  const running = s => ['queued', 'running'].includes(s.data?.apply?.state);
+  const control = value => [...value].some(ch => ch.codePointAt(0) < 32 || ch.codePointAt(0) === 127);
+  // The engine writes the host's local time as 2026-12-09T10:15:00+0800; shown in the browser's time zone.
+  const iso = t => typeof t === 'string' ? t.replace(/([+-]\d\d)(\d\d)$/, '$1:$2') : '';
+  const when = t => {
+    const d = new Date(iso(t));
+    return Number.isFinite(d.getTime()) ? d.toLocaleString('zh-TW', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  };
+  const startedAt = a => Date.parse(iso(a?.started_at || a?.requested_at));
+  const duration = seconds => seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+  // Read-only exactly as the manifest says: the engine marks a first-install field readonly once the package is
+  // installed, and apply: first alone is enough for the page too.
+  const locked = (s, f) => f.readonly === true || (f.apply === 'first' && s.data?.installed !== false);
+  const stopped = app => !['active', 'activating', 'reloading'].includes(app?.main?.active);
+  const focusable = node => node?.matches?.('input, select, textarea') ? node : node?.querySelector?.('input, select, textarea') || null;
+
+  function supports(app) {
+    return Boolean(app && !app.other && !app.unmanaged && PACKAGES.includes(app.main?.id) && String(app.scope).startsWith('user:'));
+  }
+
+  function stateOf(app) {
+    if (!states.has(key(app))) {
+      states.set(key(app), { app, data: null, error: '', loading: null, draft: {}, clear: new Set(), notice: '', invalid: '',
+        fieldError: '', focus: '', applying: false, timer: 0, pollStarted: 0, section: null, ctx: {}, docs: {},
+        advancedOpen: false, advancedActionsOpen: false });
+    }
+    const s = states.get(key(app));
+    s.app = app;
+    return s;
+  }
+
+  function run(args, input, timeout) {
+    return new Promise((resolve, reject) => {
+      let out = '', done = false;
+      const proc = window.cockpit.spawn([helper, ...args], { superuser: 'require', err: 'message' });
+      const timer = setTimeout(() => { if (done) return; done = true; proc.close?.('timeout'); reject(Error('操作逾時，請重新讀取確認狀態。')); }, timeout);
+      proc.stream(chunk => { out += chunk; });
+      if (input !== undefined) proc.input(input);
+      proc.then(rest => {
+        if (done) return; done = true; clearTimeout(timer);
+        try { const v = JSON.parse(out + (rest || '')); if (v.error) throw Error(v.error); resolve(v); } catch (e) { reject(e); }
+      }, (e, rest) => {
+        if (done) return; done = true; clearTimeout(timer);
+        let m; try { m = JSON.parse(out + (rest || '')).error; } catch { /* not JSON */ }
+        reject(Error(m || e.message || '請在 Cockpit 開啟管理員存取權限後重試。'));
+      });
+    });
+  }
+
+  /** The shared answer of app-settings-get (fetched once per opened app); resolves to the app's state. */
+  function load(app, force = false) {
+    if (!supports(app)) return Promise.resolve(null);
+    const s = stateOf(app);
+    if (s.loading) return s.loading;
+    if ((s.data || s.error) && !force) return Promise.resolve(s);
+    s.loading = run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get).then(data => {
+      if (!data.ok) throw Error(data.message || '無法讀取設定。');
+      s.data = data;
+      s.error = '';
+    }).catch(e => {
+      if (s.data) s.notice = '無法重新讀取設定：' + e.message; else s.error = e.message;
+    }).then(() => { s.loading = null; return s; });
+    return s.loading;
+  }
+
+  function peek(app) { return supports(app) ? stateOf(app) : null; }
+
+  /** A newly opened app reads its settings and documents again, unless an apply is being followed. */
+  function forget(app) {
+    if (!supports(app)) return;
+    const s = stateOf(app);
+    if (s.loading || s.applying || running(s)) return;
+    Object.assign(s, { data: null, error: '', draft: {}, clear: new Set(), notice: '', invalid: '', fieldError: '', focus: '',
+      docs: {}, advancedOpen: false });
+  }
+
+  /** The package's guide or changelog: {markdown, truncated} or {error}; cached for the opened app. */
+  function doc(app, name) {
+    const s = stateOf(app);
+    if (!s.docs[name]) {
+      s.docs[name] = run(['app-settings-doc', app.scope, app.main.id, name], undefined, TIMEOUT.doc)
+        .then(data => data.ok ? { markdown: String(data.markdown ?? ''), truncated: data.truncated === true }
+          : { error: data.message || '套件沒有提供這份文件。' })
+        .catch(e => { delete s.docs[name]; return { error: e.message }; });
+    }
+    return s.docs[name];
+  }
+
+  // ---- the form -------------------------------------------------------------------------------------------------
+  const fieldsOf = s => (Array.isArray(s.data?.fields) ? s.data.fields : []).filter(f => f && typeof f.key === 'string');
+  const labelOf = (s, name) => fieldsOf(s).find(f => f.key === name)?.label || name;
+  const actionLabel = (s, id) => (Array.isArray(s.data?.actions) ? s.data.actions : []).find(a => a?.id === id)?.label || id;
+
+  function shown(field, value) {
+    if (field.type === 'boolean') return value === true ? '開啟' : value === false ? '關閉' : String(value ?? '');
+    if (field.type === 'env_list') return `${Array.isArray(value) ? value.length : 0} 筆`;
+    if (field.type === 'select') return (field.options || []).find(o => o.value === value)?.label || String(value ?? '') || '（未設定）';
+    const text = value === null || value === undefined ? '' : String(value);
+    return text || '（空白）';
+  }
+
+  /** {set, clear, confirm} of what was changed in the form, or {error: [field, message]}. */
+  function collect(s) {
+    const values = s.data.values || {}, set = {}, clear = [];
+    for (const f of fieldsOf(s)) {
+      if (locked(s, f)) continue;
+      const label = f.label || f.key;
+      if (f.type === 'password') {
+        if (s.clear.has(f.key)) { clear.push(f.key); continue; }
+        const typed = s.draft[f.key];
+        if (typed) {
+          if (control(typed)) return { error: [f.key, `${label}不能包含換行或控制字元。`] };
+          set[f.key] = typed;
+        }
+        continue;
+      }
+      if (!(f.key in s.draft)) continue;
+      const raw = s.draft[f.key], original = values[f.key];
+      let value;
+      if (f.type === 'boolean') {
+        value = raw === true;
+        if (value === original) continue;
+      } else if (f.type === 'number') {
+        const text = String(raw).trim();
+        if (text === '' && (original === null || original === undefined || original === '')) continue;
+        value = Number(text);
+        if (text === '' || !Number.isFinite(value)) return { error: [f.key, `${label}請填入數字。`] };
+        if (f.integer !== false && !Number.isInteger(value)) return { error: [f.key, `${label}必須是整數。`] };
+        if ((typeof f.min === 'number' && value < f.min) || (typeof f.max === 'number' && value > f.max)) {
+          return { error: [f.key, `${label}必須介於 ${f.min ?? '—'} 到 ${f.max ?? '—'}。`] };
+        }
+        if (value === original) continue;
+      } else if (f.type === 'env_list') {
+        value = raw.map(row => ({ name: row.name.trim(), value: row.value.trim() })).filter(row => row.name || row.value);
+        const names = new Set();
+        for (const row of value) {
+          if (!ENV_NAME.test(row.name)) return { error: [f.key, `環境變數名稱「${row.name}」只能使用英文字母、數字與底線，且不能以數字開頭。`] };
+          if (names.has(row.name)) return { error: [f.key, `環境變數 ${row.name} 重複了。`] };
+          if (control(row.value)) return { error: [f.key, `環境變數 ${row.name} 的值不能包含換行或控制字元。`] };
+          names.add(row.name);
+        }
+        if (typeof f.max_items === 'number' && value.length > f.max_items) return { error: [f.key, `${label}最多 ${f.max_items} 筆。`] };
+        if (JSON.stringify(value) === JSON.stringify(Array.isArray(original) ? original : [])) continue;
+      } else {
+        value = f.type === 'select' ? String(raw) : String(raw).trim();
+        if (value === (original === null || original === undefined ? '' : String(original))) continue;
+        if (f.required && value === '') return { error: [f.key, `${label}不能空白。`] };
+        if (control(value)) return { error: [f.key, `${label}不能包含換行或控制字元。`] };
+        if (f.type === 'url' && value) {
+          let ok = false;
+          try { const u = new URL(value); ok = (f.schemes || ['http', 'https']).includes(u.protocol.slice(0, -1)) && Boolean(u.hostname); } catch { /* invalid */ }
+          if (!ok) return { error: [f.key, `${label}必須是 ${(f.schemes || ['http', 'https']).join('／')} 網址。`] };
+        }
+      }
+      set[f.key] = value;
+    }
+    const confirm = fieldsOf(s).filter(f => f.confirm_change && (f.key in set || clear.includes(f.key))).map(f => f.key);
+    return { set, clear, confirm };
+  }
+
+  function summary(s, request) {
+    const values = s.data.values || {}, lines = [], notes = [];
+    for (const f of fieldsOf(s)) {
+      const label = f.label || f.key;
+      if (request.clear.includes(f.key)) lines.push(`・${label}：清除已設定的值`);
+      else if (!(f.key in request.set)) continue;
+      else if (f.type === 'password') lines.push(`・${label}：設定新的值`);
+      else lines.push(`・${label}：${shown(f, values[f.key])} → ${shown(f, request.set[f.key])}`);
+      if (f.confirm_change) notes.push(`・${label}：${f.confirm_change}`);
+    }
+    const changed = fieldsOf(s).filter(f => f.key in request.set || request.clear.includes(f.key));
+    const restart = [...new Set(changed.filter(f => f.apply === 'runtime').flatMap(f => Array.isArray(f.restart) ? f.restart : []))];
+    const install = changed.some(f => f.apply === 'install');
+    let effect;
+    if (s.data.installed === false) effect = '套件還沒有完成第一次安裝：這些值會先保存，安裝時使用。';
+    else if (install && stopped(s.app)) effect = `${STOPPED_INSTALL}套用在背景執行，安裝程式完成前應用可能暫時無法使用。`;
+    else if (install) effect = `套用會在背景重新執行安裝程式${restart.length ? `，並重新啟動 ${restart.join('、')}` : ''}；期間應用可能暫時無法使用。`;
+    else if (restart.length && stopped(s.app)) effect = '應用目前已停止，套用後不會被啟動；新的值在下次啟動時生效。';
+    else if (restart.length) effect = `套用會在背景重新啟動 ${restart.join('、')}；期間應用可能暫時無法使用。`;
+    else effect = '套用會在背景執行。';
+    return `確定要套用「${s.app.name}」設定？\n\n${lines.join('\n')}${notes.length ? `\n\n請確認以下變更的影響：\n${notes.join('\n')}` : ''}\n\n${effect}`;
+  }
+
+  // Follows a background apply or action until it ends, with the form locked; stops when the page is left and starts
+  // again from render().
+  function schedule(app) {
+    const s = stateOf(app);
+    if (!s.pollStarted) s.pollStarted = Date.now();
+    s.applying = true;
+    clearTimeout(s.timer);
+    const elapsed = Date.now() - s.pollStarted;
+    s.timer = setTimeout(async () => {
+      s.timer = 0;
+      if (!s.section?.isConnected) return;
+      try { const data = await run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get); if (data.ok) s.data = data; } catch { /* the app may be restarting: ask again */ }
+      if (running(s)) { paint(app); schedule(app); return; }
+      s.applying = false; s.pollStarted = 0;
+      if (s.data?.apply?.state === 'succeeded') { s.draft = {}; s.clear = new Set(); }
+      paint(app);
+      s.ctx.refresh?.();
+    }, POLL_STEPS.find(([below]) => !(elapsed >= below))[1]);
+  }
+
+  async function started(app, result, apply) {
+    const s = stateOf(app);
+    s.draft = {}; s.clear = new Set(); s.pollStarted = 0;
+    if (result.started === false) {
+      s.applying = false;
+      s.notice = '已保存；套件第一次安裝時會使用這些值。';
+      await load(app, true);
+      paint(app);
+      return;
+    }
+    s.data = { ...s.data, apply };
+    paint(app);
+    await load(app, true);
+    if (!running(s) && s.data?.apply?.state !== 'queued') {
+      s.applying = false;
+      paint(app);
+      s.ctx.refresh?.();
+      return;
+    }
+    schedule(app);
+    paint(app);
+  }
+
+  async function submit(app, request, question, args) {
+    const s = stateOf(app);
+    if (!window.confirm(question)) return;
+    s.applying = true; s.notice = ''; s.invalid = ''; s.fieldError = ''; paint(app);
+    try {
+      const result = await run(args || ['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), args ? TIMEOUT.action : TIMEOUT.apply);
+      if (!result.ok) {
+        s.applying = false;
+        refuse(s, result.field, result.message || (args ? '維護動作沒有執行。' : '設定沒有套用。'));
+        paint(app); return;
+      }
+      const action = args ? args[3] : result.action;  // {} runs the last failed apply or action again
+      await started(app, result, action ? { state: 'queued', kind: 'action', action, changes: [] }
+        : { state: 'queued', kind: 'settings', changes: result.changes || [] });
+    } catch (e) { s.applying = false; s.notice = (args ? '維護動作沒有執行：' : '設定沒有套用：') + e.message; paint(app); }
+  }
+
+  // A refusal (the page's own check or the package's) is shown under its field next to the field's description, and
+  // the field gets the focus once; the line under the form only points there. Engine messages are often short ("the
+  // format is not valid"): the description says what the value must look like.
+  function refuse(s, field, message) {
+    const f = fieldsOf(s).find(item => item.key === field);
+    s.invalid = f ? f.key : ''; s.fieldError = f ? message : ''; s.focus = s.invalid;
+    s.notice = f ? `「${f.label || f.key}」需要修正：原因與說明在該欄位下方。` : message;
+  }
+
+  function save(app) {
+    const s = stateOf(app);
+    if (!s.data || s.applying || running(s)) return;
+    s.notice = ''; s.invalid = ''; s.fieldError = '';
+    const request = collect(s);
+    if (request.error) { refuse(s, ...request.error); paint(app); return; }
+    if (!Object.keys(request.set).length && !request.clear.length) { s.notice = '設定沒有變更。'; paint(app); return; }
+    submit(app, request, summary(s, request));
+  }
+
+  function runAction(app, action) {
+    const s = stateOf(app);
+    if (s.applying || running(s)) return;
+    const question = action.confirm ? `「${action.label}」\n\n${action.confirm}` : `確定要執行「${action.label}」？`;
+    submit(app, action.confirm ? { confirm: true } : {}, question, ['app-settings-action', app.scope, app.main.id, action.id]);
+  }
+
+  function input(s, f, busy, id) {
+    const values = s.data.values || {}, value = values[f.key], disabled = busy || locked(s, f);
+    const draft = f.key in s.draft ? s.draft[f.key] : undefined;
+    const invalid = n => { if (s.invalid === f.key) n.setAttribute('aria-invalid', 'true'); return n; };
+    if (f.type === 'select') {
+      const select = invalid(el('select'));
+      select.id = id; select.disabled = disabled;
+      const current = draft !== undefined ? draft : value === null || value === undefined ? '' : String(value);
+      const options = Array.isArray(f.options) ? f.options : [];
+      if (!f.required || current === '') select.append(Object.assign(el('option', '（未設定）'), { value: '' }));
+      for (const o of options) select.append(Object.assign(el('option', o.label || o.value), { value: o.value }));
+      if (current && !options.some(o => o.value === current)) select.append(Object.assign(el('option', `${current}（目前的值，不在選項中）`), { value: current }));
+      select.value = current;
+      select.addEventListener('change', () => { s.draft[f.key] = select.value; });
+      return select;
+    }
+    if (f.type === 'boolean') {
+      const row = el('label', undefined, 'check');
+      const box = invalid(el('input'));
+      box.type = 'checkbox'; box.id = id; box.disabled = disabled;
+      box.checked = draft !== undefined ? draft === true : value === true;
+      if (draft === undefined && typeof value !== 'boolean') box.indeterminate = true;
+      box.addEventListener('change', () => { s.draft[f.key] = box.checked; });
+      row.append(box, el('span', '開啟'));
+      return row;
+    }
+    if (f.type === 'env_list') return envList(s, f, disabled, id);
+    const field = invalid(el('input'));
+    field.id = id; field.disabled = disabled; field.spellcheck = false;
+    field.type = { password: 'password', url: 'url', email: 'email', number: 'number' }[f.type] || 'text';
+    if (typeof f.maxlength === 'number' && f.type !== 'number') field.maxLength = f.maxlength;
+    if (f.placeholder) field.placeholder = f.placeholder;
+    if (f.type === 'number') {
+      if (typeof f.min === 'number') field.min = String(f.min);
+      if (typeof f.max === 'number') field.max = String(f.max);
+      field.step = typeof f.step === 'number' ? String(f.step) : f.integer === false ? 'any' : '1';
+      field.inputMode = f.integer === false ? 'decimal' : 'numeric';
+    }
+    if (f.type === 'password') {
+      field.autocomplete = 'new-password';
+      const set = value && typeof value === 'object' && value.set === true;
+      field.placeholder = s.clear.has(f.key) ? '將清除' : set ? '已設定；留空表示不變更' : '尚未設定';
+      field.value = draft || '';
+      field.disabled = disabled || s.clear.has(f.key);
+    } else {
+      field.autocomplete = 'off';
+      field.value = draft !== undefined ? draft : value === null || value === undefined ? '' : String(value);
+    }
+    field.addEventListener('input', () => { s.draft[f.key] = field.value; });
+    return field;
+  }
+
+  function envList(s, f, disabled, id) {
+    const values = s.data.values || {};
+    if (!(f.key in s.draft)) s.draft[f.key] = (Array.isArray(values[f.key]) ? values[f.key] : []).map(row => ({ name: String(row.name ?? ''), value: String(row.value ?? '') }));
+    const rows = s.draft[f.key], box = el('div', undefined, 'env-list');
+    box.id = id;
+    if (s.invalid === f.key) box.setAttribute('aria-invalid', 'true');
+    const paintRows = () => {
+      box.replaceChildren();
+      rows.forEach((row, n) => {
+        const line = el('div', undefined, 'env-row');
+        const name = el('input'), value = el('input');
+        Object.assign(name, { type: 'text', value: row.name, placeholder: '變數名稱', disabled, spellcheck: false, autocomplete: 'off' });
+        Object.assign(value, { type: 'text', value: row.value, placeholder: '值', disabled, spellcheck: false, autocomplete: 'off' });
+        if (typeof f.maxlength === 'number') value.maxLength = f.maxlength;
+        name.setAttribute('aria-label', `${f.label || f.key}：第 ${n + 1} 筆的變數名稱`);
+        value.setAttribute('aria-label', `${f.label || f.key}：第 ${n + 1} 筆的值`);
+        name.addEventListener('input', () => { row.name = name.value; });
+        value.addEventListener('input', () => { row.value = value.value; });
+        const remove = button('移除', 'link', () => { rows.splice(n, 1); paintRows(); });
+        remove.disabled = disabled;
+        remove.setAttribute('aria-label', `移除第 ${n + 1} 筆`);
+        line.append(name, value, remove);
+        box.append(line);
+      });
+      if (!rows.length) box.append(el('p', '目前沒有自訂環境變數。', 'muted'));
+      const add = button('新增一筆', 'action', () => { rows.push({ name: '', value: '' }); paintRows(); });
+      add.disabled = disabled || (typeof f.max_items === 'number' && rows.length >= f.max_items);
+      box.append(add);
+    };
+    paintRows();
+    return box;
+  }
+
+  function fieldBlock(app, s, f, busy) {
+    const id = `setting-${f.key}`, block = el('div', undefined, 'setting');
+    const values = s.data.values || {}, problem = s.data.problems?.[f.key], readonly = locked(s, f);
+    const stored = f.type === 'password' && values[f.key]?.set === true, clearing = s.clear.has(f.key);
+    const title = el(f.type === 'env_list' ? 'span' : 'label', undefined, 'setting-title');
+    if (f.type !== 'env_list') title.htmlFor = id;
+    title.append(document.createTextNode(f.label || f.key), el('span', f.key, 'field-key'));
+    if (f.required) title.append(el('span', '必填', 'tag'));
+    // A secret is never shown: only whether one is stored (a package placeholder counts as not set).
+    if (f.type === 'password') title.append(el('span', clearing ? '將清除' : stored ? '已設定' : '未設定', stored && !clearing ? 'tag' : 'tag tag-unset'));
+    const control = input(s, f, busy, id), described = [];
+    block.append(title, control);
+    if (s.invalid === f.key && s.fieldError) {
+      const error = el('p', s.fieldError, 'field-error');
+      error.id = `${id}-error`;
+      described.push(error.id);
+      block.append(error);
+    }
+    // The description stays whole, right under the input: rules that tie fields together live there (Headscale: an
+    // ngrok domain needs the server URL changed to https://<domain> in the same save).
+    if (f.description) {
+      const help = el('p', f.description, 'hint description');
+      help.id = `${id}-help`;
+      described.push(help.id);
+      block.append(help);
+    }
+    if (stored && !readonly && f.clearable === true) {
+      const row = el('label', undefined, 'check');
+      const box = el('input');
+      box.type = 'checkbox'; box.checked = clearing; box.disabled = busy;
+      box.addEventListener('change', () => {
+        if (box.checked) { s.clear.add(f.key); delete s.draft[f.key]; } else s.clear.delete(f.key);
+        paint(app);
+      });
+      row.append(box, el('span', '清除已設定的值'));
+      block.append(row);
+    } else if (stored && !readonly) {
+      block.append(el('p', '已設定的值不能在這裡清除，只能輸入新的值取代。', 'hint'));
+    }
+    const tags = [APPLY[f.apply], readonly ? '已安裝，不能在這裡變更' : ''].filter(Boolean).join('；');
+    if (tags) block.append(el('p', tags, f.apply === 'install' && !readonly ? 'hint apply-mode apply-install' : 'hint apply-mode'));
+    if (f.confirm_change && !readonly) block.append(el('p', `變更前會再次確認：${f.confirm_change}`, 'hint confirm-change'));
+    if (problem) block.append(el('p', PROBLEMS[problem] || `目前的值有問題（${problem}）。`, 'problem'));
+    const target = focusable(control);
+    if (target && described.length) target.setAttribute('aria-describedby', described.join(' '));
+    return block;
+  }
+
+  // One-off maintenance actions (HA keeps them as switches); the advanced ones folded away like advanced settings.
+  function actionsBlock(app, s, actions, busy) {
+    const box = el('div', undefined, 'settings-actions');
+    const rows = (list, parent) => {
+      for (const action of list) {
+        const row = el('div', undefined, 'setting-action');
+        const b = button(action.label || action.id, 'action', () => runAction(app, action));
+        b.disabled = busy || action.available === false;
+        row.append(b);
+        if (action.description) row.append(el('p', action.description, 'hint'));
+        if (action.available === false) row.append(el('p', action.note || '目前的設定下無法使用。', 'hint'));
+        parent.append(row);
+      }
+    };
+    box.append(el('h4', '維護'), el('p', '一次性的維護動作，按下後會再次確認，並在背景執行。', 'hint'));
+    rows(actions.filter(a => a.group !== 'advanced'), box);
+    const advanced = actions.filter(a => a.group === 'advanced');
+    if (advanced.length) {
+      const more = el('details', undefined, 'actions-advanced');
+      more.open = s.advancedActionsOpen;
+      more.addEventListener('toggle', () => { s.advancedActionsOpen = more.open; });
+      more.append(el('summary', '進階維護'));
+      rows(advanced, more);
+      box.append(more);
+    }
+    return box;
+  }
+
+  // The last background apply or action. A failure is shown in full (the installer enforces rules the manifest cannot
+  // express, such as Nextcloud's online office that can only be turned on, so the reason is often only in its log).
+  function applyStatus(app, s, busy) {
+    const box = el('div', undefined, 'settings-apply');
+    box.setAttribute('role', 'status');
+    const a = s.data.apply || { state: 'idle' }, isAction = a.kind === 'action';
+    const fields = (Array.isArray(a.changes) ? a.changes : []).map(name => labelOf(s, name)).join('、');
+    const what = isAction ? `維護動作「${actionLabel(s, a.action)}」` : fields ? `「${fields}」` : '設定';
+    const time = when(a.finished_at);
+    const tail = (Array.isArray(a.log_tail) ? a.log_tail : []).filter(line => typeof line === 'string' && line);
+    if (running(s)) {
+      const since = startedAt(a);
+      const seconds = Number.isFinite(since) ? Math.max(0, Math.round((Date.now() - since) / 1000)) : 0;
+      box.append(el('p', `正在${isAction ? '執行' : '套用'}${what}…${seconds ? `（已經過 ${duration(seconds)}）` : ''}`, 'progress'));
+      if (a.install === true) box.append(el('p', '這次套用會重新執行安裝程式，可能要數分鐘到十幾分鐘。設定在完成前不能變更；可以離開這個頁面，套用會在背景繼續。', 'muted'));
+      if (tail.length) box.append(el('pre', tail.slice(-12).join('\n'), 'log-tail'));
+    } else if (a.state === 'succeeded') {
+      box.append(el('p', isAction ? `${what}已完成${time ? `（${time}）` : ''}。` : `上次套用${time ? `（${time}）` : ''}已完成${fields ? `：${fields}` : ''}。`, 'ok'));
+    } else if (a.state === 'failed' || a.state === 'interrupted') {
+      box.classList.add('failed');
+      const why = FAILURES[a.code] || '發生錯誤';
+      box.append(el('p', a.state === 'interrupted'
+        ? `上次${isAction ? '執行' : '套用'}${what}中斷了（例如主機重新開機），可能只完成了一部分。`
+        : `上次${isAction ? '執行' : '套用'}${what}${time ? `（${time}）` : ''}失敗：${why}${typeof a.exit_code === 'number' ? `（結束碼 ${a.exit_code}）` : ''}。`, 'bad'));
+      if (a.error) box.append(el('p', String(a.error), 'apply-error'));
+      if (tail.length) box.append(el('p', '最後的紀錄：', 'muted'), el('pre', tail.slice(-40).join('\n'), 'log-tail'));
+      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => submit(app, {},
+        isAction ? `確定要再執行一次${what}？` : '確定要重新套用上次沒有完成的設定？'));
+      again.disabled = busy;
+      box.append(again);
+    }
+    return box;
+  }
+
+  function paint(app) {
+    const s = stateOf(app), section = s.section;
+    if (!section?.isConnected) return;
+    section.replaceChildren(el('h3', `${app.name} 設定`),
+      el('p', '與 Home Assistant 外掛「設定」頁相同的項目，由應用套件保存與套用。按「儲存並套用」後在背景執行，需要時會重新啟動服務或重新執行安裝程式。', 'muted'));
+    if (!s.data) {
+      section.append(el('p', s.loading ? '正在讀取設定…' : s.error || '無法讀取設定。', s.loading ? 'muted' : 'bad'));
+      if (!s.loading) section.append(button('重新讀取', 'action', () => { s.error = ''; load(app, true).then(() => paint(app)); paint(app); }));
+      return;
+    }
+    if (s.data.schema !== 2 || !Array.isArray(s.data.fields)) {
+      section.append(el('p', '這台的應用套件使用較舊的設定格式，這個頁面無法顯示；請先更新應用套件並執行一次安裝或升級。', 'bad'));
+      return;
+    }
+    const busy = s.applying || running(s);
+    const fields = fieldsOf(s), actions = (Array.isArray(s.data.actions) ? s.data.actions : []).filter(a => a && typeof a.id === 'string');
+    // Progress and failures first: a failed apply explains itself above the form, next to 重新套用.
+    section.append(applyStatus(app, s, busy));
+    if (s.data.installed === false) section.append(el('p', '套件還沒有完成第一次安裝；這裡保存的值會在安裝時使用。', 'notice-inline'));
+    else if (stopped(app) && fields.some(f => f.apply === 'install' && !locked(s, f))) {
+      section.append(el('p', '應用目前已停止。標示「套用時會重新執行安裝程式並重新啟動服務」的設定，套用後通常會啟動應用（欄位說明另有寫明時以說明為準）；其他設定在應用下次啟動時生效。', 'notice-inline'));
+    }
+    const pending = Array.isArray(s.data.pending_restart) ? s.data.pending_restart : [];
+    if (pending.length) section.append(el('p', `有服務還在等待重新啟動，先前的變更才會生效：${pending.join('、')}。可在下方「進階：服務與元件」重新啟動。`, 'notice-inline'));
+    const form = el('div', undefined, 'app-settings package-form');
+    for (const f of fields.filter(f => f.group !== 'advanced')) form.append(fieldBlock(app, s, f, busy));
+    const advancedFields = fields.filter(f => f.group === 'advanced');
+    if (advancedFields.length) {
+      const more = el('details', undefined, 'settings-advanced');
+      more.open = s.advancedOpen || advancedFields.some(f => f.key === s.invalid || s.data.problems?.[f.key]);
+      more.addEventListener('toggle', () => { s.advancedOpen = more.open; });
+      more.append(el('summary', '進階設定'));
+      for (const f of advancedFields) more.append(fieldBlock(app, s, f, busy));
+      form.append(more);
+    }
+    if (!fields.length) form.append(el('p', '這個套件沒有可在這裡調整的設定項目。', 'muted'));
+    const save_ = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app));
+    save_.disabled = busy || !fields.some(f => !locked(s, f));
+    const notice = el('p', s.notice, 'notice-line');
+    notice.setAttribute('role', 'alert');
+    form.append(save_, notice);
+    section.append(form);
+    if (actions.length) section.append(actionsBlock(app, s, actions, busy));
+    const reload = button('重新讀取設定', 'link', () => { s.notice = ''; s.invalid = ''; s.fieldError = ''; load(app, true).then(() => paint(app)); });
+    reload.disabled = Boolean(s.loading) || busy;
+    section.append(reload);
+    if (s.focus) {  // once, after a refusal: the field to fix, in view
+      const target = focusable(document.getElementById(`setting-${s.focus}`));
+      s.focus = '';
+      if (target && !target.disabled) { target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'center' }); }
+    }
+  }
+
+  /** The Settings tab: true when the app's package owns this section (protocol 2, or Omnigent's own page). */
+  function render(panel, app, ctx = {}) {
+    if (!supports(app)) return false;
+    const s = stateOf(app), holder = el('div', undefined, 'package-settings');
+    s.ctx = ctx;
+    panel.append(holder);
+    const legacy = ctx.legacy;
+    if (legacy?.supports?.(app)) {
+      // Omnigent keeps its protocol 1 page (omnigent-settings.js) unless its package already answers protocol 2.
+      const dispatch = () => {
+        if (!holder.isConnected) return;
+        holder.replaceChildren();
+        if (s.data?.schema === 2) mount(holder, app, s); else legacy.render(holder, app, ctx);
+      };
+      if (s.data || s.error) dispatch();
+      else { holder.append(el('p', '正在讀取設定…', 'muted')); load(app).then(dispatch); }
+      return true;
+    }
+    mount(holder, app, s);
+    return true;
+  }
+
+  function mount(holder, app, s) {
+    s.section = el('section', undefined, 'app-settings-section');
+    s.section.setAttribute('aria-label', `${app.name} 設定`);
+    holder.append(s.section);
+    // Back on the tab while an apply runs: ask again soon, then calmly.
+    const follow = () => { if (running(s) && !s.timer) { s.pollStarted = 0; schedule(app); } };
+    if (!s.data && !s.error) load(app).then(() => { paint(app); follow(); });
+    paint(app);
+    follow();
+  }
+
+  return { supports, load, peek, forget, doc, render, run };
+})();

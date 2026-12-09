@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 const root=process.env.BRAND_UI_ROOT||process.env.APPS_TEST_ROOT||process.cwd();
 const shots=process.env.APPS_UI_SCREENSHOTS;
 if(shots)await mkdir(shots,{recursive:true});
-const PAGE=['index.html','apps.css','apps.js','stacks.js','theme.js','omnigent-settings.js'];
+const PAGE=['index.html','apps.css','apps.js','stacks.js','theme.js','omnigent-settings.js','markdown.js','app-settings.js','app-docs.js','app-info.js'];
 const server=createServer(async(req,res)=>{const name=new URL(req.url,'http://localhost').pathname;try{if(name==='/base1/cockpit.js'){res.writeHead(200,{'content-type':'text/javascript'}).end('');return;}if(name.startsWith('/static/')){if(!process.env.BRAND_UI_ROOT){res.writeHead(200,{'content-type':'text/css'}).end('');return;}const base=resolve(root,'branding');const file=resolve(base,name.slice('/static/'.length));if(!file.startsWith(base+'/'))throw Error('missing');const types={'.css':'text/css','.ttf':'font/ttf','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};res.writeHead(200,{'content-type':types[extname(file)]||'application/octet-stream'}).end(await readFile(file));return;}const file=name.split('/').pop()||'index.html';if(!PAGE.includes(file))throw Error('missing');res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html','content-security-policy':"default-src 'self'; style-src 'self'; script-src 'self'"}).end(await readFile(`${root}/apps-catalog/${file}`));}catch{res.writeHead(404).end();}});
 
 function fakeCockpit(){
@@ -24,6 +24,10 @@ function fakeCockpit(){
     if(cmd==='inventory')return {scope,owner:'alice',services:units,containers:[],warnings:[]};
     if(cmd==='app-links-get')return {internal:'',external:''};
     if(cmd==='logs')return {logs:''};
+    if(cmd==='app-stats')return {unit:id,units:[{id,active:'active',memory:268435456,cpu_nsec:5e9}],cpus:4,sampled_ns:Date.now()*1e6};
+    if(cmd==='app-boot-get')return {unit:id,kind:'quadlet',unit_file_state:'generated',wanted_by:['default.target'],boot_target:'default.target',linger:true,starts_at_boot:true,restart:'always',restart_sec:'10s',restarts:0};
+    // Every other app's package is too old for the settings contract here (the helper's exit 3 message).
+    if(cmd==='app-settings-get'&&id!=='omnigent-server.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
     if(cmd==='app-settings-get'){if(['queued','running'].includes(fx.apply.state)&&++fx.polls>=2){fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-08T09:01:30+0800',admin:fx.result};Object.assign(fx.settings,fx.pending||{});fx.admin={...fx.admin,password:'current'};}
       else if(fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:'2026-12-08T09:01:00+0800',log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
       return {ok:true,schema:1,package_version:fx.package_version,settings:{...fx.settings},info:fx.info,admin:fx.admin,apply:fx.apply};}
@@ -49,10 +53,10 @@ try{
   const fx=(f,arg)=>p.evaluate(f,arg);
   const settingsCalls=verb=>fx(v=>window.calls.filter(c=>c[1]===v).length,verb);
 
-  // Another app keeps the generic text: only Omnigent has settings of its own here.
+  // Another app goes through its own package (settings protocol 2, apps-settings-v2.mjs); here it is too old.
   await p.getByRole('button',{name:/n8n/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
-  await p.getByText('應用本身的設定可在應用介面中調整。').waitFor();
-  assert.equal(await settingsCalls('app-settings-get'),0);
+  await p.getByRole('region',{name:'n8n 設定'}).getByText('這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。').waitFor();
+  assert.equal(await p.getByRole('region',{name:'Omnigent 設定'}).count(),0);
   await p.getByRole('button',{name:'返回應用軟體'}).click();
 
   await p.getByRole('button',{name:/Omnigent/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
@@ -62,7 +66,7 @@ try{
   assert.equal(await p.locator('#omnigent-features').inputValue(),'usage_page,harness_install');
   assert.equal(await p.locator('#omnigent-admin-password').inputValue(),'');
   assert.equal(await p.locator('#omnigent-admin-password').getAttribute('type'),'password');
-  assert.deepEqual(await fx(()=>window.calls.find(c=>c[1]==='app-settings-get')),['/usr/local/libexec/woowtech-cockpit-services','app-settings-get','user:alice','omnigent-server.service']);
+  assert.deepEqual(await fx(()=>window.calls.find(c=>c[1]==='app-settings-get'&&c[3]==='omnigent-server.service')),['/usr/local/libexec/woowtech-cockpit-services','app-settings-get','user:alice','omnigent-server.service']);
   await shot('omnigent-settings-current-1280.png');
 
   // The stored password is shown only on request and hidden again.

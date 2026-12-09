@@ -3,7 +3,7 @@ window.woowStacks = (() => {
   const stacks = {
     'Pi Agent':['pi-web.service'],
     'Home Assistant':['homeassistant.service','homeassistant-matter.service','homeassistant-mcp.service'],
-    'EMQX':['emqx.service','emqx-entrance.service','emqx-mcp-admin.service'],
+    'EMQX':['emqx.service','emqx-entrance.service','emqx-ngrok.service','emqx-mcp-admin.service'],
     'n8n':['n8n.service','n8n-postgres.service','n8n-valkey.service','n8n-runners.service','n8n-webhook.service','n8n-worker.service','n8n-worker-runners.service','n8n-mcp-admin.service'],
     'Nextcloud':['nextcloud-app.service','nextcloud-db.service','nextcloud-redis.service','nextcloud-office.service','nextcloud-gateway.service','nextcloud-mcp-admin.service'],
     'Odoo':['odoo.service','odoo-db.service','odoo-gateway.service','odoo-mcp-admin.service'],
@@ -11,10 +11,12 @@ window.woowStacks = (() => {
     'Hermes':['hermes-agent.service','hermes-postgres.service','hermes-redis.service','hermes-mcp-admin.service','hermes-provision.service'],
     'Omnigent':['omnigent-server.service','omnigent-postgres.service','omnigent-runner.service'],
     'OpenDesign':['open-design.service','open-design-mcp.service','open-design-nginx.service','open-design-terminal.service','opendesign-mcp-admin.service'],
-    'code-server':['code-server.service'],
+    'code-server':['code-server.service','woow-tailscale-code-server.service'],
     'Headscale':['headscale.service','headplane.service','headscale-entrance.service','headscale-ngrok.service','headscale-mcp-admin.service'],
-    'Cloudflare Tunnel':['woow-cf-tunnel.service'],
-    'Immich':['immich-server.service','immich-machine-learning.service','immich-postgres.service','immich-redis.service']
+    'Cloudflare Tunnel':['woow-cf-tunnel.service','woow-cf-tunnel-auth.service'],
+    'Immich':['immich-server.service','immich-machine-learning.service','immich-postgres.service','immich-redis.service'],
+    'woowtechbot':['woowtechbot.service','woowtechbot-tunnel.service','woowtechbot-apps-tunnel.service'],
+    'Tailscale':['woow-tailscale.service']
   };
   function members(app, inventory) {
     const allowed = stacks[app.name];

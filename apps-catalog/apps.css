@@ -124,3 +124,96 @@ details summary { cursor: pointer }
 .settings-info { margin: 12px 0 4px; max-width: 600px }
 .settings-info summary { color: var(--brand-text); padding: 8px 0 }
 .settings-info .details { margin: 8px 0 }
+
+/* Info tab: version, resource usage, start-up (app-info.js) */
+.version-value { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px; justify-content: flex-end; text-align: right; overflow-wrap: anywhere }
+.version-value .link { padding: 0 }
+.info-card { border: 1px solid var(--divider); border-radius: 20px; padding: 18px 20px; margin-top: 18px; background: var(--surface) }
+.info-card h3 { margin-bottom: 12px }
+.info-card .bad { color: var(--error) }
+.info-card .details dd strong { display: block; font-weight: 600 }
+.info-card .details dd .muted { display: block; font-size: 13px; margin-top: 2px }
+.info-card > p.muted { margin-top: 12px; font-size: 13px }
+.usage { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 12px }
+.usage-item { display: grid; gap: 2px; padding: 12px 14px; border-radius: 12px; background: var(--subtle); min-width: 0 }
+.usage-item .muted { font-size: 12px; overflow-wrap: anywhere }
+.usage-label { color: var(--muted); font-size: 13px }
+.usage-value { font: 600 24px/1.3 Poppins, 'Noto Sans TC', sans-serif; color: var(--text) }
+.usage-units { margin-top: 12px }
+.usage-units summary { color: var(--brand-text); padding: 6px 0 }
+.usage-units .details { margin-top: 8px; font-size: 13px }
+.usage-units dt { overflow-wrap: anywhere }
+
+/* Settings tab: the package's own settings (app-settings.js) */
+.package-settings { margin: 8px 0 0 }
+.package-form { gap: 0 }
+.package-form .setting { display: grid; gap: 6px; padding: 14px 0; border-bottom: 1px solid var(--divider); min-width: 0 }
+.package-form .setting:first-child { padding-top: 0 }
+.package-form label.setting-title, .package-form span.setting-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0; font-size: 14px; font-weight: 500 }
+.package-form .tag { font-size: 12px; color: var(--brand-text); background: var(--brand-wash); border-radius: 999px; padding: 1px 8px }
+.package-form .tag-unset { color: var(--muted); background: var(--subtle) }
+.package-form select { width: 100%; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text) }
+.package-form select[aria-invalid=true], .package-form .env-list[aria-invalid=true] { border-color: var(--error); outline: 1px solid var(--error) }
+.package-form label.check { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 400; cursor: pointer }
+.package-form input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: #6183fc; flex: none }
+.package-form .hint { margin: 0; white-space: pre-line; overflow-wrap: anywhere }
+.package-form .field-error { margin: 0; color: var(--error); font-size: 13px; font-weight: 500; white-space: pre-line; overflow-wrap: anywhere }
+.package-form .apply-mode.apply-install { color: var(--notice-text) }
+.package-form .apply-mode { color: var(--brand-text) }
+.package-form .problem { color: var(--error); font-size: 13px }
+.package-form > .action.primary { justify-self: start; margin-top: 18px }
+.package-form > .notice-line { margin-top: 8px }
+.env-list { display: grid; gap: 8px; border-radius: 12px }
+.env-row { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr) auto; gap: 8px; align-items: center }
+.env-list > .action { justify-self: start }
+.settings-advanced, .actions-advanced { margin-top: 12px; border-top: 1px solid var(--divider) }
+.settings-advanced > summary, .actions-advanced > summary { color: var(--brand-text); padding: 12px 0; font-weight: 500 }
+.actions-advanced { display: grid; gap: 12px }
+.settings-actions .hint { color: var(--muted); font-size: 13px }
+.notice-inline { border-radius: 12px; background: var(--notice-bg); color: var(--notice-text); padding: 10px 14px; margin: 12px 0 0; font-size: 14px; max-width: 600px }
+.settings-actions { display: grid; gap: 12px; max-width: 600px; margin: 16px 0 12px }
+.settings-actions h4 { margin: 0; font-size: 15px }
+.setting-action { display: grid; gap: 4px; justify-items: start }
+.setting-action .hint { color: var(--muted); font-size: 13px }
+.settings-apply details summary { color: var(--brand-text); padding: 4px 0 }
+.settings-apply .log-tail { max-height: 20em; margin: 0; font-size: 12px }
+.settings-apply.failed { border: 1px solid var(--error); border-radius: 12px; padding: 12px 14px; margin-top: 12px }
+.settings-apply .apply-error { margin: 0; font-weight: 500; white-space: pre-line; overflow-wrap: anywhere }
+.app-interface { margin: 8px 0 20px; padding-top: 20px; border-top: 1px solid var(--divider) }
+.app-interface p { margin-top: 6px }
+.app-interface .action { margin-top: 12px }
+details.components { margin-top: 4px; border-top: 1px solid var(--divider) }
+details.components > summary { padding: 14px 0 6px; color: var(--brand-text) }
+
+/* Documents tab (app-docs.js, markdown.js) */
+.doc-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px }
+.doc-switch { display: inline-flex; gap: 8px; flex-wrap: wrap }
+.doc-switch .action[aria-pressed=true] { background: var(--brand-wash); border-color: #6183fc; color: var(--brand-text); font-weight: 600 }
+.doc-home { color: var(--brand-text) }
+.app-docs .bad { color: var(--error) }
+.markdown { overflow-wrap: anywhere; line-height: 1.65; font-size: 15px; max-width: 860px }
+.markdown > :first-child { margin-top: 0 }
+.markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 1.4em 0 .5em; line-height: 1.35 }
+.markdown h3 { font-size: 21px } .markdown h4 { font-size: 18px } .markdown h5 { font-size: 16px } .markdown h6 { font-size: 15px; color: var(--muted) }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote, .markdown .table-wrap, .markdown pre { margin: 0 0 .9em }
+.markdown ul, .markdown ol { padding-left: 1.5em }
+.markdown li + li { margin-top: .25em }
+.markdown li > p { margin: 0 0 .4em }
+.markdown li > ul, .markdown li > ol { margin: .3em 0 }
+.markdown li.task { list-style: none }
+.markdown a { color: var(--brand-text) }
+.markdown code { font: .88em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--subtle); border-radius: 6px; padding: .1em .35em }
+.markdown pre code { background: none; padding: 0; font-size: 12px }
+.markdown blockquote { border-left: 3px solid var(--border); margin-left: 0; padding: 2px 0 2px 14px; color: var(--muted) }
+.markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 1.4em 0 }
+.markdown .table-wrap { overflow-x: auto; max-width: 100% }
+.markdown table { border-collapse: collapse; font-size: 14px; min-width: 50% }
+.markdown th, .markdown td { border: 1px solid var(--divider); padding: 6px 10px; text-align: left; vertical-align: top }
+.markdown th { background: var(--subtle) }
+.markdown .align-right { text-align: right } .markdown .align-center { text-align: center }
+@media (max-width:600px) {
+  .env-row { grid-template-columns: minmax(0,1fr) auto }
+  .env-row input:first-child { grid-column: 1 / -1 }
+  .info-card { padding: 16px }
+  .markdown { font-size: 14px }
+}
