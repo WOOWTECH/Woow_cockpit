@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -11,23 +12,90 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 CONFIG = Path('/etc/woowtech-cockpit/services.json')
 LOCK_DIR = Path('/run/woowtech-cockpit-services')
 APP_LINKS = Path('/var/lib/woowtech-cockpit/app-links.json')
-# Apps whose own package provides a settings contract (scripts/settings.py get|apply|show-password, one JSON object
-# on stdout), keyed by the app's main service: the Podman package records its checkout in
-# ~/.config/<package>/package-dir. Runs as the scope owner, never as root.
-APP_SETTINGS = {'omnigent-server.service': 'omnigent'}
+LINGER_DIR = '/var/lib/systemd/linger'
+# Apps whose own Podman package provides the settings contract (scripts/settings.py, one JSON object on stdout;
+# app-settings/README.md), keyed by the app's main service: the package records its checkout in
+# ~/.config/<package>/package-dir. Runs as the scope owner, never as root. The page keeps the same list
+# (PACKAGES in apps-catalog/app-settings.js; tests/test_services.py compares them).
+APP_SETTINGS = {'pi-web.service': 'pi-agent', 'emqx.service': 'emqx', 'n8n.service': 'n8n',
+                'nextcloud-app.service': 'nextcloud', 'odoo.service': 'odoo18', 'litellm.service': 'litellm',
+                'hermes-agent.service': 'hermes', 'omnigent-server.service': 'omnigent',
+                'open-design.service': 'open-design', 'code-server.service': 'woow-code-server',
+                'headscale.service': 'headscale', 'woow-cf-tunnel.service': 'woow-cf-tunnel',
+                'woowtechbot.service': 'woowtechbot', 'woow-tailscale.service': 'woow-tailscale'}
+# Protocol 1 (Woow_podman_omnigent_package PR #16): a flat {field: text} apply of these fields and sizes, and
+# show-password. Every other package speaks protocol 2 ({"set", "clear", "confirm"}, actions, documents).
+SCHEMA1_APPS = frozenset({'omnigent-server.service'})
 SETTINGS_FIELDS = {'admin_username': 128, 'admin_password': 1024, 'base_url': 2048, 'mcp_public_base_url': 2048,
                    'features': 1024}
-SETTINGS_LAUNCHER = ('set -u; f="$HOME/.config/$1/package-dir"; [ -f "$f" ] || exit 3; IFS= read -r p <"$f" || exit 3; '
-                     'case $p in /*) ;; *) exit 3 ;; esac; [ -f "$p/scripts/settings.py" ] || exit 3; shift; '
-                     'exec /usr/bin/python3 -I "$p/scripts/settings.py" "$@"')
-SETTINGS_TIMEOUT = {'get': 120, 'apply': 90, 'show-password': 120}
+# Runs as the owner without a shell: finds the package the owner installed (~/.config/<package>/package-dir, one
+# absolute path ending in a newline, written by its install.sh) and executes its scripts/settings.py with the verb.
+# argv: woowtech-app-settings <package> <verb> [argument]. Exit 3 = this package has no settings contract.
+SETTINGS_LAUNCHER = r'''import os, sys
+path = os.path.join(os.environ['HOME'], '.config', sys.argv[2], 'package-dir')
+if not os.path.isfile(path):
+    sys.exit(3)
+try:
+    with open(path, 'rb') as handle:
+        line = handle.readline(65536)
+except OSError:
+    sys.exit(3)
+if not line.endswith(b'\n') or 0 in line:
+    sys.exit(3)
+package = os.fsdecode(line[:-1])
+script = os.path.join(package, 'scripts', 'settings.py')
+if not package.startswith('/') or not os.path.isfile(script):
+    sys.exit(3)
+os.execv('/usr/bin/python3', ['/usr/bin/python3', '-I', script] + sys.argv[3:])
+'''
+SETTINGS_TIMEOUT = {'get': 120, 'apply': 90, 'show-password': 120, 'action': 90, 'doc': 60}
+SETTINGS_OUTPUT = 256 * 1024
+DOC_OUTPUT = 2 * 1024 * 1024  # a 256 KiB document can grow when escaped into JSON
+SETTINGS_INPUT = 64 * 1024
+FIELD_KEY = re.compile(r'[a-z][a-z0-9_]{0,63}\Z')
+ACTION_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,47}\Z')
+TEXT_TYPES = ('text', 'password', 'select', 'url', 'email')
+# The explicit components of each app by main service, the same lists as apps-catalog/stacks.js (compared by
+# tests/test_services.py). app-stats reads these units only; any other service is an app of its own.
+STACKS = {
+    'pi-web.service': ('pi-web.service',),
+    'homeassistant.service': ('homeassistant.service', 'homeassistant-matter.service', 'homeassistant-mcp.service'),
+    'emqx.service': ('emqx.service', 'emqx-entrance.service', 'emqx-ngrok.service', 'emqx-mcp-admin.service'),
+    'n8n.service': ('n8n.service', 'n8n-postgres.service', 'n8n-valkey.service', 'n8n-runners.service',
+                    'n8n-webhook.service', 'n8n-worker.service', 'n8n-worker-runners.service', 'n8n-mcp-admin.service'),
+    'nextcloud-app.service': ('nextcloud-app.service', 'nextcloud-db.service', 'nextcloud-redis.service',
+                              'nextcloud-office.service', 'nextcloud-gateway.service', 'nextcloud-mcp-admin.service'),
+    'odoo.service': ('odoo.service', 'odoo-db.service', 'odoo-gateway.service', 'odoo-mcp-admin.service'),
+    'litellm.service': ('litellm.service', 'litellm-postgres.service', 'litellm-mcp-admin.service'),
+    'hermes-agent.service': ('hermes-agent.service', 'hermes-postgres.service', 'hermes-redis.service',
+                             'hermes-mcp-admin.service', 'hermes-provision.service'),
+    'omnigent-server.service': ('omnigent-server.service', 'omnigent-postgres.service', 'omnigent-runner.service'),
+    'open-design.service': ('open-design.service', 'open-design-mcp.service', 'open-design-nginx.service',
+                            'open-design-terminal.service', 'opendesign-mcp-admin.service'),
+    'code-server.service': ('code-server.service', 'woow-tailscale-code-server.service'),
+    'headscale.service': ('headscale.service', 'headplane.service', 'headscale-entrance.service',
+                          'headscale-ngrok.service', 'headscale-mcp-admin.service'),
+    'woow-cf-tunnel.service': ('woow-cf-tunnel.service', 'woow-cf-tunnel-auth.service'),
+    'immich-server.service': ('immich-server.service', 'immich-machine-learning.service', 'immich-postgres.service',
+                              'immich-redis.service'),
+    'woowtechbot.service': ('woowtechbot.service', 'woowtechbot-tunnel.service', 'woowtechbot-apps-tunnel.service'),
+    'woow-tailscale.service': ('woow-tailscale.service',),
+}
+STAT_PROPERTIES = 'Id,LoadState,ActiveState,MemoryCurrent,CPUUsageNSec'
+BOOT_PROPERTIES = 'Id,LoadState,UnitFileState,SourcePath,FragmentPath,WantedBy,RequiredBy,Restart,RestartUSec,NRestarts'
+# The targets a manager reaches when it starts: the user manager starts with the owner's login or, with linger, at boot.
+BOOT_TARGETS = {'user': frozenset({'default.target'}),
+                'system': frozenset({'default.target', 'multi-user.target', 'graphical.target', 'basic.target',
+                                     'sysinit.target'})}
 APP_ID = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,239}\Z')
 UNIT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@\\-]{0,239}\.service\Z')
+TARGET = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@\\-]{0,239}\.target\Z')
 OWNER = re.compile(r'[a-z_][a-z0-9_-]{0,31}\$?\Z')
 METRICS = ('MainPID', 'MemoryCurrent', 'CPUUsageNSec', 'TasksCurrent', 'NRestarts',
            'ActiveEnterTimestamp', 'InactiveEnterTimestamp', 'ExecMainStatus', 'Type', 'Restart', 'Requires', 'Wants', 'After', 'TriggeredBy',
@@ -318,9 +386,9 @@ def app_links(scope, app_id, values=None):
 
 
 def settings_payload(raw):
-    """The changes the page sends, checked for shape and size only; the package checks the values.
-    An empty object asks the package to run a failed apply again."""
-    if len(raw) > 64 * 1024:
+    """Protocol 1 (Omnigent): the changes the page sends, checked for shape and size only; the package checks the
+    values. An empty object asks the package to run a failed apply again."""
+    if len(raw) > SETTINGS_INPUT:
         raise ServiceError('設定內容過大。')
     try:
         data = json.loads(raw)
@@ -329,25 +397,108 @@ def settings_payload(raw):
     if not isinstance(data, dict) or set(data) - set(SETTINGS_FIELDS):
         raise ServiceError('設定內容格式不正確。')
     for key, value in data.items():
-        if not isinstance(value, str) or len(value) > SETTINGS_FIELDS[key] or '\x00' in value:
+        if not isinstance(value, str) or len(value) > SETTINGS_FIELDS[key] or chr(0) in value:
             raise ServiceError('設定內容格式不正確。')
     return json.dumps(data, ensure_ascii=False)
 
 
-def app_settings(scope, app_id, verb, raw=None):
-    package = APP_SETTINGS.get(app_id)
+def strict_object(raw):
+    """One JSON object of at most 64 KiB: no duplicate keys, no NaN or Infinity."""
+    if len(raw) > SETTINGS_INPUT:
+        raise ServiceError('設定內容過大。')
+
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise ValueError('duplicate key')
+        return dict(pairs)
+
+    def constant(name):
+        raise ValueError(name)
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique, parse_constant=constant)
+    except (ValueError, RecursionError):
+        raise ServiceError('設定內容格式不正確。') from None
+    if not isinstance(data, dict):
+        raise ServiceError('設定內容格式不正確。')
+    return data
+
+
+def settings_request(data):
+    """Protocol 2: {"set": {field: value}, "clear": [field], "confirm": [field]}, shape only."""
+    bad = ServiceError('設定內容格式不正確。')
+    if set(data) - {'set', 'clear', 'confirm'} or not isinstance(data.get('set', {}), dict):
+        raise bad
+    if not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in data.get('set', {})):
+        raise bad
+    for name in ('clear', 'confirm'):
+        names = data.get(name, [])
+        if not isinstance(names, list) or len(names) > 64 or len(set(map(str, names))) != len(names) or \
+                not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in names):
+            raise bad
+    return data
+
+
+def plausible(field, value):
+    """The value has the JSON type of its field and a sane size; the package checks the value itself."""
+    kind = field.get('type')
+    if kind in TEXT_TYPES:
+        limit = field.get('maxlength') if isinstance(field.get('maxlength'), int) else 4096
+        text = value if kind in ('password', 'select') or not isinstance(value, str) else value.strip()
+        return isinstance(value, str) and len(text) <= min(limit, 16384) and chr(0) not in value
+    if kind == 'boolean':
+        return isinstance(value, bool)
+    if kind == 'number':
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if kind == 'env_list':
+        limit = field.get('maxlength') if isinstance(field.get('maxlength'), int) else 4096
+        items = field.get('max_items') if isinstance(field.get('max_items'), int) else 256
+        return isinstance(value, list) and len(value) <= min(items, 256) and all(
+            isinstance(item, dict) and set(item) == {'name', 'value'} and isinstance(item['name'], str) and
+            isinstance(item['value'], str) and len(item['name'].strip()) <= 128 and
+            len(item['value'].strip()) <= min(limit, 16384) and chr(0) not in item['name'] + item['value']
+            for item in value)
+    return False
+
+
+def declared_fields(data):
+    """{key: field} of a protocol 2 get answer; anything else is not something this page can change."""
+    fields = data.get('fields') if data.get('schema') == 2 else None
+    if not isinstance(fields, list):
+        raise ServiceError('這台的應用套件設定格式不同，無法在這裡變更；請更新應用套件。')
+    return {field['key']: field for field in fields
+            if isinstance(field, dict) and isinstance(field.get('key'), str) and isinstance(field.get('type'), str)}
+
+
+def check_request(request, fields):
+    for key, value in request.get('set', {}).items():
+        if key not in fields or not plausible(fields[key], value):
+            raise ServiceError('設定內容與套件的設定項目不符；請重新讀取設定後再試。')
+    for key in request.get('clear', []):
+        field = fields.get(key)
+        if not field or field.get('type') != 'password' or field.get('clearable') is not True:
+            raise ServiceError('設定內容與套件的設定項目不符；請重新讀取設定後再試。')
+    if any(key not in fields for key in request.get('confirm', [])):
+        raise ServiceError('設定內容與套件的設定項目不符；請重新讀取設定後再試。')
+
+
+def settings_package(scope, app_id):
+    package = APP_SETTINGS.get(app_id) if isinstance(app_id, str) else None
     if package is None:
         raise ServiceError('此應用沒有可在這裡調整的設定。')
-    if verb not in SETTINGS_TIMEOUT:
-        raise ServiceError('不支援此設定操作。')
     if not scope.user:
         raise ServiceError('應用設定只支援使用者帳號安裝的 Podman 套件。')
-    payload = settings_payload(raw if raw is not None else '') if verb == 'apply' else None
-    fields = (','.join(sorted(json.loads(payload))) or 'again') if payload else ''
-    command = scope.command('/bin/sh', '-c', SETTINGS_LAUNCHER, 'woowtech-app-settings', package, verb, home=True)
+    return package
+
+
+def run_settings(scope, package, args, payload=None, limit=SETTINGS_OUTPUT):
+    """The owner's scripts/settings.py <args>: its last stdout line, one JSON object with a boolean ok."""
+    command = scope.command('/usr/bin/python3', '-I', '-c', SETTINGS_LAUNCHER, 'woowtech-app-settings', package, *args,
+                            home=True)
     try:
         result = subprocess.run(command, input=payload, capture_output=True, text=True, env=ENV,
-                                timeout=SETTINGS_TIMEOUT[verb], errors='replace')
+                                timeout=SETTINGS_TIMEOUT[args[0]], errors='replace')
     except subprocess.TimeoutExpired:
         raise ServiceError('設定操作逾時，結果尚未確認；請重新整理後確認。') from None
     except OSError as error:
@@ -355,19 +506,165 @@ def app_settings(scope, app_id, verb, raw=None):
     if result.returncode == 3:
         raise ServiceError('這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。')
     try:
-        data = json.loads(result.stdout.strip().splitlines()[-1]) if len(result.stdout) <= 256 * 1024 else None
+        data = json.loads(result.stdout.strip().splitlines()[-1]) if len(result.stdout) <= limit else None
     except (IndexError, ValueError):
         data = None
     if not isinstance(data, dict) or not isinstance(data.get('ok'), bool):
         raise ServiceError('應用套件沒有回傳可讀取的設定結果。')
+    return data
+
+
+def refusal(data):
+    # A refusal of the package is an answer, not a failure of this helper: the page explains it.
+    return {'ok': False, 'code': str(data.get('code', ''))[:64], 'field': str(data.get('field', ''))[:64],
+            'message': str(data.get('error', ''))[:1500]}
+
+
+def masked(data):
+    """A protocol 2 get answer with every password value reduced to whether it is set, whatever the package sent."""
+    values = data.get('values')
+    if data.get('schema') == 2 and isinstance(values, dict) and isinstance(data.get('fields'), list):
+        for field in data['fields']:
+            if isinstance(field, dict) and field.get('type') == 'password' and field.get('key') in values:
+                value = values[field['key']]
+                values[field['key']] = {'set': bool(value.get('set')) if isinstance(value, dict) else bool(value)}
+    return data
+
+
+def app_settings(scope, app_id, verb, raw=None):
+    package = settings_package(scope, app_id)
+    if verb not in ('get', 'apply', 'show-password'):
+        raise ServiceError('不支援此設定操作。')
+    if verb == 'show-password' and app_id not in SCHEMA1_APPS:
+        raise ServiceError('此應用沒有可顯示的密碼。')
+    payload, names = None, ''
+    if verb == 'apply':
+        raw = raw if raw is not None else ''
+        data = strict_object(raw) if app_id not in SCHEMA1_APPS else None
+        if data is None:
+            try:
+                legacy = json.loads(raw) if len(raw) <= SETTINGS_INPUT else None
+            except ValueError:
+                legacy = None
+            if not isinstance(legacy, dict) or not set(legacy) & {'set', 'clear', 'confirm'}:
+                payload = settings_payload(raw)  # protocol 1, exactly as before
+                names = ','.join(sorted(json.loads(payload))) or 'again'
+            else:
+                data = strict_object(raw)
+        if data is not None:
+            request = settings_request(data)
+            changed = sorted(request.get('set', {})) + sorted(f'{key}:clear' for key in request.get('clear', []))
+            names = ','.join(changed) or 'again'
+            if request.get('set') or request.get('clear') or request.get('confirm'):
+                current = run_settings(scope, package, ['get'])  # the fields this package version declares
+                if not current['ok']:
+                    audit(scope, app_id, f'settings-apply[{names}]', 'refused:' + str(current.get('code', 'unknown'))[:40])
+                    return refusal(current)
+                check_request(request, declared_fields(current))
+            payload = json.dumps(request, ensure_ascii=False)
+    data = run_settings(scope, package, [verb], payload)
     if verb != 'get':
         outcome = 'started' if data['ok'] else 'refused:' + str(data.get('code', 'unknown'))[:40]
-        audit(scope, app_id, f'settings-{verb}' + (f'[{fields}]' if fields else ''), outcome)
+        audit(scope, app_id, f'settings-{verb}' + (f'[{names}]' if names else ''), outcome)
     if not data['ok']:
-        # A refusal of the package is an answer, not a failure of this helper: the page explains it.
-        return {'ok': False, 'code': str(data.get('code', ''))[:64], 'field': str(data.get('field', ''))[:64],
-                'message': str(data.get('error', ''))[:1500]}
-    return data
+        return refusal(data)
+    return masked(data) if verb == 'get' else data
+
+
+def app_settings_action(scope, app_id, action_id, raw):
+    """A one-off maintenance action of the package (protocol 2), started in the background by the package."""
+    package = settings_package(scope, app_id)
+    if not isinstance(action_id, str) or not ACTION_ID.fullmatch(action_id):
+        raise ServiceError('維護動作名稱不正確。')
+    request = strict_object(raw)
+    if set(request) - {'confirm'} or not isinstance(request.get('confirm', True), bool):
+        raise ServiceError('維護動作的內容格式不正確。')
+    current = run_settings(scope, package, ['get'])
+    if current['ok']:
+        declared_fields(current)  # protocol 2 only
+        actions = current.get('actions') if isinstance(current.get('actions'), list) else []
+        if not any(isinstance(item, dict) and item.get('id') == action_id for item in actions):
+            raise ServiceError('套件沒有這個維護動作；請重新讀取設定後再試。')
+        data = run_settings(scope, package, ['action', action_id], json.dumps(request))
+    else:
+        data = current
+    audit(scope, app_id, f'settings-action[{action_id}]',
+          'started' if data['ok'] else 'refused:' + str(data.get('code', 'unknown'))[:40])
+    return data if data['ok'] else refusal(data)
+
+
+def app_settings_doc(scope, app_id, name):
+    """The package's guide or changelog (Markdown, at most 256 KiB); the page renders it as text."""
+    package = settings_package(scope, app_id)
+    if name not in ('guide', 'changelog'):
+        raise ServiceError('不支援此文件。')
+    data = run_settings(scope, package, ['doc', name], limit=DOC_OUTPUT)
+    if not data['ok']:
+        return refusal(data)
+    if not isinstance(data.get('markdown'), str):
+        raise ServiceError('應用套件沒有回傳可讀取的文件。')
+    return {'ok': True, 'doc': name, 'path': str(data.get('path', ''))[:256], 'markdown': data['markdown'],
+            'truncated': data.get('truncated') is True}
+
+
+def counter(value):
+    """A systemd counter, or None when it is not tracked ([not set], empty or UINT64_MAX)."""
+    return int(value) if isinstance(value, str) and value.isascii() and value.isdigit() and int(value) < 2 ** 64 - 1 \
+        else None
+
+
+def show_blocks(scope, names, properties):
+    output = run(scope.systemctl('show', '--no-pager', f'--property={properties}', '--', *names))
+    return [dict(line.split('=', 1) for line in block.splitlines() if '=' in line) for block in output.strip().split('\n\n')]
+
+
+def main_unit(app_id):
+    name = validate_unit(app_id)
+    if '@.service' in name:
+        raise ServiceError('請選擇已命名的服務實例。')
+    return name
+
+
+def app_stats(scope, app_id):
+    """Memory and CPU time of the app's own units, read from systemd only (no journal): a light, pollable sample.
+    CPU usage is the difference of two samples over sampled_ns (CLOCK_MONOTONIC)."""
+    main = main_unit(app_id)
+    blocks = show_blocks(scope, STACKS.get(main, (main,)), STAT_PROPERTIES)
+    sampled = time.monotonic_ns()
+    units = [{'id': f['Id'], 'active': f.get('ActiveState', 'unknown'), 'memory': counter(f.get('MemoryCurrent')),
+              'cpu_nsec': counter(f.get('CPUUsageNSec'))}
+             for f in blocks if UNIT.fullmatch(f.get('Id', '')) and f.get('LoadState') == 'loaded']
+    return {'unit': main, 'units': units, 'cpus': os.cpu_count() or 1, 'sampled_ns': sampled}
+
+
+def app_boot(scope, app_id):
+    """Whether the app's main service starts when the machine boots, and its Restart= policy. Read only: Quadlet
+    generates the unit from the package's [Install] section, which only the package's installer may change."""
+    main = main_unit(app_id)
+    found = [f for f in show_blocks(scope, [main], BOOT_PROPERTIES) if UNIT.fullmatch(f.get('Id', ''))]
+    if not found or found[0].get('LoadState') != 'loaded':
+        raise ServiceError('找不到可讀取的服務；請重新整理服務清單。')
+    f = found[0]
+    wanted = sorted(set(f.get('WantedBy', '').split()) | set(f.get('RequiredBy', '').split()))
+    boot_targets = BOOT_TARGETS['user' if scope.user else 'system']
+    frontier, seen, reached = set(wanted), set(), ''
+    for level in range(4):  # the unit's own WantedBy=, then up to three levels of targets that want those targets
+        hits = sorted(frontier & boot_targets)
+        if hits:
+            reached = hits[0]
+            break
+        targets = sorted(name for name in frontier - seen if TARGET.fullmatch(name))[:32]
+        if not targets or level == 3:
+            break
+        seen.update(targets)
+        frontier = {name for block in show_blocks(scope, targets, 'Id,WantedBy,RequiredBy')
+                    for name in block.get('WantedBy', '').split() + block.get('RequiredBy', '').split()}
+    linger = os.path.exists(os.path.join(LINGER_DIR, scope.owner)) if scope.user else None
+    return {'unit': f['Id'], 'kind': kind(f), 'unit_file_state': f.get('UnitFileState', ''),
+            'wanted_by': [name for name in wanted if TARGET.fullmatch(name) or UNIT.fullmatch(name)][:20],
+            'boot_target': reached, 'linger': linger, 'starts_at_boot': bool(reached) and linger is not False,
+            'restart': f.get('Restart', ''), 'restart_sec': f.get('RestartUSec', '')[:40],
+            'restarts': counter(f.get('NRestarts'))}
 
 
 def main(argv):
@@ -387,7 +684,15 @@ def main(argv):
     if command in ('app-settings-get', 'app-settings-show-password') and len(argv) == 3:
         return app_settings(scope, argv[2], command.removeprefix('app-settings-'))
     if command == 'app-settings-apply' and len(argv) == 3:
-        return app_settings(scope, argv[2], 'apply', sys.stdin.read(64 * 1024 + 1))
+        return app_settings(scope, argv[2], 'apply', sys.stdin.read(SETTINGS_INPUT + 1))
+    if command == 'app-settings-action' and len(argv) == 4:
+        return app_settings_action(scope, argv[2], argv[3], sys.stdin.read(SETTINGS_INPUT + 1))
+    if command == 'app-settings-doc' and len(argv) == 4:
+        return app_settings_doc(scope, argv[2], argv[3])
+    if command == 'app-stats' and len(argv) == 3:
+        return app_stats(scope, argv[2])
+    if command == 'app-boot-get' and len(argv) == 3:
+        return app_boot(scope, argv[2])
     if command == 'inventory' and len(argv) == 2:
         return inventory(scope)
     if command == 'details' and len(argv) == 3:

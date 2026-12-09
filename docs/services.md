@@ -64,11 +64,29 @@ sudo python3 scripts/manage.py install
 
 同一服務的狀態操作會鎖定並等待 systemd 指令完成；逾時顯示結果未確認，需要重新整理。操作目標及結果寫入 journal 的 `woowtech-cockpit-services` tag，沒有記錄密碼。認證與登入紀錄由 Cockpit／系統負責。頁面顯示的是單元狀態；active 不代表應用業務功能或所有健康檢查通過。
 
+## 應用軟體頁使用的指令
+
+「工具 → 應用軟體」（[apps-catalog/README.md](../apps-catalog/README.md)）透過同一個 helper 呼叫下列指令。都需要 Cockpit 管理員權限；應用設定類指令只接受使用者範圍，並且只限 helper 內建清單裡的應用（以主要服務識別，對應 `~/.config/<套件>/package-dir`）。
+
+| 指令 | 參數與標準輸入 | 回傳 |
+| --- | --- | --- |
+| `app-settings-get <範圍> <主要服務>` | — | 套件 `scripts/settings.py get` 的回覆（協定 v2；Omnigent 為協定 1）。密碼欄位的值一律改寫成 `{"set": true\|false}`。 |
+| `app-settings-apply <範圍> <主要服務>` | 標準輸入一個 JSON 物件（≤ 64 KiB）：`{"set": {…}, "clear": […], "confirm": […]}`；`{}` 重新執行上次失敗或中斷的作業。Omnigent 仍是協定 1 的 `{欄位: 文字}`。 | 套件的回覆，例如 `{"ok": true, "started": true, "id", "changes"}`；套件拒絕時 `{"ok": false, "code", "field", "message"}`。 |
+| `app-settings-action <範圍> <主要服務> <動作 id>` | 標準輸入 `{"confirm": true}` 或 `{}` | 同上，`{"ok": true, "started": true, "id", "action"}` |
+| `app-settings-doc <範圍> <主要服務> guide\|changelog` | — | `{"ok": true, "doc", "path", "markdown", "truncated"}`（helper 接受最多 2 MiB 的輸出） |
+| `app-stats <範圍> <主要服務>` | — | `{"unit", "units": [{"id", "active", "memory", "cpu_nsec"}], "cpus", "sampled_ns"}`：應用各元件的 `MemoryCurrent`、`CPUUsageNSec`（未追蹤時為 null），以及取樣時的 CLOCK_MONOTONIC 奈秒 |
+| `app-boot-get <範圍> <主要服務>` | — | `{"unit", "kind", "unit_file_state", "wanted_by", "boot_target", "linger", "starts_at_boot", "restart", "restart_sec", "restarts"}` |
+
+- 套件程式以服務擁有者身分執行：`runuser` 後由固定的 Python 程式（`python3 -I -c`，不是 shell 字串）讀 `package-dir`，確認是絕對路徑且有 `scripts/settings.py` 後以固定參數執行；找不到時結束碼 3，頁面請使用者先更新套件。root 不讀寫擁有者家目錄裡的檔案，也不執行套件程式。
+- `app-settings-apply` 先檢查格式（只有 `set`／`clear`／`confirm`，鍵名只能是小寫英數與底線，不能重複、不能有 NaN），再以新讀到的 `get` 確認每個鍵都是套件宣告的欄位、值的 JSON 型別與長度合理、只清除可清除的密碼；值本身由套件檢查。`app-settings-action` 同樣先確認動作是套件宣告的。
+- 稽核紀錄（journal 的 `woowtech-cockpit-services` tag）只記欄位名稱或動作 id 與結果，例如 `action=settings-apply[smtp_host,smtp_password:clear] result=started`，從不記值；讀取類指令不記錄。
+- `app-stats` 與 `app-boot-get` 只執行 `systemctl show`（使用者範圍以擁有者身分），不讀日誌。`app-stats` 的元件清單與 `apps-catalog/stacks.js` 相同（測試會比對），清單以外的服務只看它自己。`app-boot-get` 沿著 `WantedBy`／`RequiredBy` 最多追三層 target，判斷是否由開機目標（使用者範圍為 `default.target`）帶起，linger 讀 `/var/lib/systemd/linger/<帳號>`。
+
 ## 邊界
 
 - 只管理已註冊的 systemd 服務；任意終端或桌面程式不會自動變成服務。
 - 不提供整組應用的升版、備份還原、複合啟停順序或新服務安裝。應用的備份與還原由獨立的「備份與還原」頁處理，見 [backup.md](backup.md)。
-- 保留原有 `[Install]`、timer和開機設定；不對生成的 Quadlet 執行 `systemctl enable`。
+- 保留原有 `[Install]`、timer和開機設定；不對生成的 Quadlet 執行 `systemctl enable`。應用軟體頁的「開機自動啟動」與「當機自動重啟」只顯示，helper 沒有切換指令：Podman 4.9.3 的 Quadlet 不讀 drop-in 資料夾，改 `.container` 檔會在下次安裝時被套件覆蓋，遮住 `default.target.wants` 的連結又擋不住整組 target 與元件之間的依賴，所以變更要由套件提供（理由見 [apps-catalog/README.md](../apps-catalog/README.md)）。
 - Cockpit、D-Bus、登入與使用者管理器等會中斷管理連線的關鍵單元，須從本機維護終端處理。
 - 「本機自訂」分類依 unit 檔案來源判定；系統套件提供的原生服務仍可從系統範圍找到。
 - 原生整合僅自動載入已設定的擁有者；不會把所有系統帳號一律加進管理範圍。跨使用者 Quadlet 仍使用本頁。
