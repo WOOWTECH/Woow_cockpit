@@ -121,7 +121,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 | 動作 | stdin | 成功時（exit 0） |
 | --- | --- | --- |
 | `get` | 不讀 | 見下方 |
-| `apply` | 一個 JSON 物件（≤ 64 KiB）：`{"set": {key: 值}, "clear": [key], "confirm": [key]}`；`{}`＝重新執行上次失敗或中斷的背景作業（設定或維護動作） | `{"ok": true, "started": true, "id", "changes": [key], "install": bool, "restart": [unit]}`；只是存值（例如安裝前的 first 項目）時 `started` 為 false；`{}` 的回覆另有 `"again": true`（重跑維護動作時是 `"action"`） |
+| `apply` | 一個 JSON 物件（≤ 64 KiB）：`{"set": {key: 值}, "clear": [key], "confirm": [key]}`；`{}`＝重新執行上次失敗或中斷的背景作業（設定或維護動作），那次作業有要確認的事時改送 `{"confirm": true}`（見「重新套用」） | `{"ok": true, "started": true, "id", "changes": [key], "install": bool, "restart": [unit]}`；只是存值（例如安裝前的 first 項目）時 `started` 為 false；`{}` 的回覆另有 `"again": true`（重跑維護動作時是 `"action"`） |
 | `action <id>` | 一個 JSON 物件：`{"confirm": true}`（沒有確認文字的動作也要送 `{}`，不能不送） | `{"ok": true, "started": true, "id", "action"}` |
 | `doc guide` ／ `doc changelog` | 不讀 | `{"ok": true, "doc", "path", "markdown", "truncated"}`（markdown 最多 256 KiB，超過時在行尾截斷） |
 | `run` | 不讀 | 內部用：由 `systemd-run` 啟動的背景作業 |
@@ -133,7 +133,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### get
 
 ```json
-{"ok": true, "schema": 2, "engine": "2.0.0", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
+{"ok": true, "schema": 2, "engine": "2.0.2", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
  "installed": true,
  "fields": [{"key": "smtp_password", "label": "SMTP 密碼", "description": "…", "type": "password", "group": "app",
              "apply": "runtime", "required": false, "readonly": false, "maxlength": 1024, "clearable": true,
@@ -150,7 +150,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
  "pending_restart": ["n8n.service"]}
 ```
 
-- `values`：密碼永遠只有 `{"set": true|false}`（podman secret 不存在或是佔位值時為 false）；鍵沒設定時給 `default`；`env_list` 的值會顯示（與 HA 相同，說明裡要提醒不要放金鑰）。
+- `values`：密碼永遠只有 `{"set": true|false}`（podman 回答 secret 不存在（`no such secret`），或是佔位值時為 false；podman 失敗、逾時或回答看不懂時也是 false，但 `problems` 一定標 `secret-unknown`，頁面要顯示「無法確認」，不能當成未設定）；鍵沒設定時給 `default`；`env_list` 的值會顯示（與 HA 相同，說明裡要提醒不要放金鑰）。
 - `problems`：env 檔裡現有的值有問題（`not-an-option`、`not-a-number`、`not-a-boolean`、`invalid-value`、`inconsistent`、`env-block-invalid`、`secret-unknown`），頁面照原值顯示並提示，使用者沒動的項目不會被改寫。
 - `readonly`：`first` 項目在套件安裝後為 true。
 - `apply.state`：`idle`、`queued`、`running`（附最後 12 行紀錄）、`succeeded`、`failed`（附最後 40 行紀錄）、`interrupted`（背景服務已不在，例如重新開機）。時間格式 `2026-12-09T10:15:00+0800`（與 PR #30 相同）。
@@ -159,8 +159,9 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### apply 的規則
 
 - 只送有變更的項目；送來的值與現值相同就不算變更，全部相同回 `no-change`。密碼送空字串＝不變更；要清除用 `clear`（只限 `clearable`）。
-- 值的檢查依 `type`、`min`／`max`、`minlength`／`maxlength`、`pattern`、`options`。文字值（含 `env_list` 的名稱與值）先去掉前後空白；密碼照原樣保存，前後有空白就拒絕。另外一律拒絕：換行與控制字元、不可見的格式字元（例如雙向控制字元）、空白後緊接 `#`（會被當成註解）、以引號開頭、以反斜線結尾。預設再拒絕空白、`"`、`'`、`\`、`$`、`` ` ``、`%`（會破壞 Quadlet／systemd 的 `Environment=` 渲染），除非項目的 `allow_chars` 允許。存成 podman secret 的密碼只拒絕控制與格式字元。拒絕訊息從不引用密碼內容。
+- 值的檢查依 `type`、`min`／`max`、`minlength`／`maxlength`、`pattern`、`options`。數字的絕對值最多 2^53（頁面以 JavaScript 數字處理，超過就不精確），更大的一律 `out-of-range`，從不轉換；清單的 `min`／`max`／`step`／`default` 同樣受限。env 檔裡超過 64 個字元或含非 ASCII 字元的數字直接回報 `not-a-number`，`get` 不會因此失敗。文字值（含 `env_list` 的名稱與值）先去掉前後空白；密碼照原樣保存，前後有空白就拒絕。另外一律拒絕：換行與控制字元、不可見的格式字元（例如雙向控制字元）、空白後緊接 `#`（會被當成註解）、以引號開頭、以反斜線結尾。預設再拒絕空白、`"`、`'`、`\`、`$`、`` ` ``、`%`（會破壞 Quadlet／systemd 的 `Environment=` 渲染），除非項目的 `allow_chars` 允許。存成 podman secret 的密碼只拒絕控制與格式字元。拒絕訊息從不引用密碼內容。
 - `confirm_change` 項目有變更時必須列在 `confirm`；`first` 項目在安裝後拒絕（`first-only`）。
+- 先檢查完整個請求才有副作用：所有值、`clear`、`confirm`、`first`，以及每個要改寫的 env 檔在儲存時會檢查的事（資料夾不是符號連結且屬於這個帳號、檔案不是符號連結、讀取後沒有被改過）。這些檢查不通過時什麼都沒改，訊息以「沒有做任何變更：」開頭。
 - 先存 podman secret（`podman secret create --replace --label io.woowtech.app=<app> <名稱> -`，值從 stdin），再原子性改寫 env 檔，然後以暫時服務在背景套用：
   ```
   systemd-run --user --quiet --collect --unit=<app>-settings-apply.service --property=RuntimeMaxSec=<apply_timeout> \
@@ -169,6 +170,11 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
   背景作業：有 install 項目就先執行安裝程式；再對 runtime 項目宣告、主機上已載入且**正在執行**的服務做 `systemctl --user try-restart`（維護動作的 `restart` 清單也一樣），並確認沒有進入 failed。使用者停止的應用不會被啟動（引擎從不 `start`／`restart`），下次啟動時才讀到新值。同一次套用同時有 install 與 runtime 項目時，順序固定是「安裝程式 → try-restart runtime 服務」；安裝程式自己也可能重新啟動同一個服務，所以這種少見情況下服務會重新啟動兩次，這是接受的取捨。
 - 背景作業執行安裝程式與維護動作時，環境變數 `WOOW_SETTINGS_CHANGES` 是這次作業處理的設定鍵，以逗號分隔（例如 `login_server,hostname`；維護動作為空字串）。套件的安裝包裝可以據此決定額外參數，例如 Tailscale 只在身分欄位（已列在 `confirm` 而通過檢查）有變更時才加 `--allow-identity-change`。這個值只來自已通過驗證的變更，不要拿它當權限依據之外的用途，也不要用它重新讀取值（值一律從 env 檔或 secret 讀）。
 - 無法啟動背景作業時（`start-failed`）新值已經存好，`{}` 可以再試。
+- 已經存好一部分之後才失敗時（例如 secret 已寫入，env 檔卻在這期間被別的程式改了；或第二個 secret、第二個 env 檔寫入失敗），回 `partial`：訊息逐項說明哪些已保存、哪些沒有保存與原因。已保存的部分若需要重新啟動服務或執行安裝程式，會記成一次失敗的背景作業（`apply.code` 為 `partial`），按「重新套用」（`{}`）就會生效；沒有保存的項目要重新輸入。
+
+### 重新套用（`{}`）
+
+`{}` 依上次失敗或中斷作業記錄的計畫再執行一次（設定作業的值已經存好）。那次作業原本要確認的事會**再問一次**，不沿用第一次的確認：計畫裡有 `confirm_change` 項目時要送 `{"confirm": true}`（或在 `confirm` 列出這些項目），重跑有 `confirm` 的維護動作時要送 `{"confirm": true}`；否則回 `confirm-required`（`field` 指出項目，`error` 附上確認文字）。頁面的「重新套用」／「再執行一次」對話框要顯示同樣的確認文字，使用者按確定後才送 `{"confirm": true}`。`confirm: true` 只能用在重新套用，和 `set`／`clear` 一起送時回 `input`。
 
 ### 錯誤碼
 
@@ -179,18 +185,19 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 | `type`、`required`、`too-long`、`too-short`、`out-of-range`、`not-an-integer`、`not-an-option`、`pattern`、`url-invalid`、`email-invalid` | 值不符合規則（`field` 指出項目） |
 | `unsafe-chars` ／ `control-chars` | 會破壞 env 檔或服務單元的字元 |
 | `env-name`、`env-duplicate`、`env-reserved`、`env-too-many` | 自訂環境變數的名稱不合法、重複、由套件管理、太多筆 |
-| `not-clearable`、`first-only`、`confirm-required` | 不能清除、只在第一次安裝時使用、需要再次確認 |
+| `not-clearable`、`first-only`、`confirm-required` | 不能清除、只在第一次安裝時使用、需要再次確認（重新套用時也會再問） |
+| `partial` | 已保存一部分後才失敗：訊息說明哪些已保存、哪些沒有 |
 | `no-change` | 沒有變更／沒有可重新套用的作業 |
 | `busy` | 另一個套用正在進行、背景服務還在執行，或套件的安裝／升級程式正在執行（quadlet-lib 的鎖） |
 | `unavailable` | 維護動作在目前的設定下不能用 |
 | `not-installed` | 找不到主要 env 檔 |
-| `secret-failed`、`start-failed`、`systemd-unavailable` | podman secret、systemd-run、systemctl 出錯 |
+| `secret-failed`、`start-failed`、`systemd-unavailable` | podman secret、systemd-run、systemctl 出錯（`secret-failed` 也包括 podman 無法確認 secret 狀態時的 `clear`） |
 | `doc-missing` | 套件沒有這份文件 |
 | `manifest-invalid`、`engine-misplaced`、`engine-missing` | 套件本身有問題（清單有誤、引擎位置不對或缺少） |
 | `symlink`、`not-a-file`、`too-large`、`env-file-invalid`、`env-file-owner`、`env-file-changed`、`state-dir` | 檔案是符號連結、不是一般檔案、太大（env 檔 1 MiB、清單 256 KiB）、格式錯誤、不屬於這個帳號、套用期間被別的程式改了 |
 | `failed`、`no-request` | 其他錯誤；`run` 沒有等待中的作業 |
 
-背景作業失敗時的 `apply.code`：`install-failed`、`action-failed`、`restart-failed`、`timeout`、`start-failed`、`unknown-action`、`failed`（`exit_code` 是腳本的結束碼）。
+背景作業失敗時的 `apply.code`：`install-failed`、`action-failed`、`restart-failed`、`timeout`、`start-failed`、`unknown-action`、`partial`（只保存了一部分，見上方）、`failed`（`exit_code` 是腳本的結束碼）。狀態檔裡型別不對的欄位一律略過，看不懂的狀態當成 `idle`。
 
 ## 安全規則
 
@@ -206,6 +213,6 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 
 ## 測試
 
-本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；`VERSIONS` 必須登記目前引擎的 SHA-256。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
+本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；數字上限、podman 失敗與 secret 不存在的區別、寫入前的完整檢查與部分保存、重新套用時再確認；`VERSIONS` 必須登記目前引擎的 SHA-256。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
 
 套件端：釘住引擎 SHA-256、全新家目錄的 `get`，以及（有實機時）改一個 runtime 項目後確認 env 檔內容與權限、只有宣告且正在執行的服務重新啟動、停止中的應用沒有被啟動、應用確實套用新值。

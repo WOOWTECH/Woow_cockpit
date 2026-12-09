@@ -79,6 +79,9 @@ if tool == 'podman':
     secrets = state.setdefault('secrets', {})  # name -> labels
     if args[:2] == ['secret', 'create']:
         record(stdin=sys.stdin.read())
+        if state.get('edit_on_secret_create'):  # another program edits the env file meanwhile
+            with open(state['edit_on_secret_create'], 'a', encoding='utf-8') as handle:
+                handle.write('# edited by install.sh meanwhile\n')
         if state.get('secret_exit'):
             sys.exit(state['secret_exit'])
         labels = dict(args[i + 1].split('=', 1) for i, word in enumerate(args) if word == '--label')
@@ -87,7 +90,11 @@ if tool == 'podman':
         sys.exit(0)
     record()
     if args[:2] == ['secret', 'inspect']:
-        if args[-1] not in secrets:
+        if state.get('inspect_error'):  # podman fails (exit 125, as for every podman error)
+            print(state['inspect_error'], file=sys.stderr)
+            sys.exit(125)
+        if args[-1] not in secrets:  # what podman says for a secret that does not exist
+            print(f'Error: inspecting secret: no secret with name or id "{args[-1]}": no such secret', file=sys.stderr)
             sys.exit(125)
         print(json.dumps([{'ID': 'f00d', 'Spec': {'Name': args[-1], 'Labels': secrets[args[-1]]}}], indent=4))
         sys.exit(0)
@@ -429,6 +436,25 @@ class Values(unittest.TestCase):
             check(field, value)
         return caught.exception.code
 
+    def test_numbers_larger_than_the_page_holds_are_refused_never_converted(self):
+        number = make_field(type='number')
+        for value in (10 ** 400, -(10 ** 400), engine.MAX_NUMBER + 1, 1e300):
+            with self.subTest(value=str(value)[:24]):
+                self.assertIn(str(engine.MAX_NUMBER), self.refused(number, value, 'out-of-range'))
+        self.assertEqual(check(number, engine.MAX_NUMBER), engine.MAX_NUMBER)
+        self.assertEqual(check(number, -engine.MAX_NUMBER), -engine.MAX_NUMBER)
+        ratio = make_field(type='number', integer=False)
+        self.refused(ratio, 1e300, 'out-of-range')
+        for value in (float('inf'), float('-inf'), float('nan')):
+            with self.subTest(value=value):
+                self.refused(ratio, value, 'type')
+        bounded = make_field(type='number', min=1, max=65535)  # declared bounds keep their message
+        self.assertIn('介於 1 到 65535', self.refused(bounded, 10 ** 400, 'out-of-range'))
+        for name, value in (('min', 10 ** 400), ('max', -(10 ** 400)), ('step', 1e300), ('default', 10 ** 400)):
+            with self.subTest(name=name), self.assertRaises(engine.Refusal) as caught:
+                make_field(type='number', **{name: value})
+            self.assertEqual(caught.exception.code, 'manifest-invalid')
+
     def test_env_lists(self):
         field = make_field(type='env_list', apply='runtime', restart=['demo.service'], deny=['DB_*'], max_items=3,
                            allow_chars=' ')
@@ -461,6 +487,16 @@ class Values(unittest.TestCase):
         self.assertEqual(engine.decode(fields['timezone'], 'Europe/Berlin'), ('Europe/Berlin', 'not-an-option'))
         self.assertEqual(engine.decode(fields['smtp_host'], 'bad host'), ('bad host', 'invalid-value'))
         self.assertEqual(engine.decode(fields['smtp_host'], 'smtp.x.io '), ('smtp.x.io ', 'invalid-value'))
+        # A hand-edited number never fails get: hundreds of digits, full-width digits, more than the page holds.
+        for raw in ('9' * 400, '9' * (engine.MAX_NUMBER_TEXT + 1), ''.join(map(chr, (0xff15, 0xff18, 0xff17)))):
+            with self.subTest(raw=raw[:20]):
+                self.assertEqual(engine.decode(fields['smtp_port'], raw), (raw, 'not-a-number'))
+        self.assertEqual(engine.decode(fields['smtp_port'], '9' * 30), ('9' * 30, 'invalid-value'))
+        ratio = make_field(type='number', integer=False)
+        self.assertEqual(engine.decode(ratio, '1e999'), ('1e999', 'not-a-number'))
+        self.assertEqual(engine.decode(ratio, 'nan'), ('nan', 'not-a-number'))
+        self.assertEqual(engine.decode(ratio, '1e300'), ('1e300', 'invalid-value'))
+        self.assertEqual(engine.decode(ratio, '0.25'), (0.25, None))
 
 
 class Package:
@@ -868,7 +904,11 @@ class Commands(unittest.TestCase):
         self.assertEqual((self.p.status()['state'], self.p.status()['code'], self.p.status()['exit_code']),
                          ('failed', 'action-failed', 5))
         (self.p.home / 'clear-redis-exit').unlink()
-        code, data = self.apply({})  # runs the failed action again
+        code, data = self.apply({})  # the action asks its question again before it runs again
+        self.assertEqual((code, data['code']), (1, 'confirm-required'))
+        self.assertIn(N8N['actions'][0]['confirm'], data['error'])
+        self.assertEqual(len(self.p.script_calls('clear-redis')), 2)
+        code, data = self.apply({'confirm': True})  # runs the failed action again
         self.assertEqual((code, data['action']), (0, 'clear-redis'))
         self.assertEqual(len(self.p.script_calls('clear-redis')), 3)
         self.assertEqual(self.p.status()['state'], 'succeeded')
@@ -931,6 +971,113 @@ class Commands(unittest.TestCase):
                          {'io.woowtech.app': 'n8n', 'io.woowtech.placeholder': 'true'})  # replaced, never removed
         self.assertNotIn('rm', [c['argv'][1] for c in self.p.calls('podman')])
         self.assertEqual(self.p.run('get')[1]['values']['smtp_password'], {'set': False})
+
+    def test_a_podman_that_fails_is_not_a_secret_that_is_not_set(self):
+        # podman exits 125 both for a missing secret and for a failure; only "no such secret" means not set.
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.app': 'n8n'}},
+                        inspect_error='Error: database is locked')
+        code, data = self.p.run('get')
+        self.assertEqual((code, data['values']['smtp_password'], data['problems']),
+                         (0, {'set': False}, {'smtp_password': 'secret-unknown'}))
+        code, data = self.apply({'clear': ['smtp_password']})  # not "no change": the state is unknown
+        self.assertEqual((code, data['code'], data['field']), (1, 'secret-failed', 'smtp_password'))
+        self.assertEqual([c['argv'][:2] for c in self.p.calls('podman') if c['argv'][1] == 'create'], [])
+        self.p.set_shim(loaded=N8N_UNITS)  # podman's own answer for a missing secret
+        code, data = self.p.run('get')
+        self.assertEqual((data['values']['smtp_password'], 'problems' in data), ({'set': False}, False))
+        self.assertEqual(self.apply({'clear': ['smtp_password']})[1]['code'], 'no-change')
+
+    def test_a_huge_number_in_the_env_file_is_a_problem_not_a_failed_get(self):
+        with open(self.p.env_file, 'a', encoding='utf-8') as handle:
+            handle.write('N8N_SMTP_PORT=' + '9' * 400 + '\n')
+        code, data = self.p.run('get')
+        self.assertEqual((code, data['problems'], data['values']['smtp_port']),
+                         (0, {'smtp_port': 'not-a-number'}, '9' * 400))
+        code, data = self.apply({'set': {'smtp_port': 10 ** 400}})
+        self.assertEqual((code, data['code'], data['field']), (1, 'out-of-range', 'smtp_port'))
+        code, data = self.apply({'set': {'smtp_port': 587}})  # the page can repair it
+        self.assertEqual(code, 0, data)
+        self.assertEqual(self.p.run('get')[1]['values']['smtp_port'], 587)
+
+    def test_every_check_runs_before_the_first_secret_is_written(self):
+        code, data = self.apply({'set': {'smtp_password': SECRET, 'smtp_port': 'x'}})
+        self.assertEqual((code, data['code'], data['field']), (1, 'type', 'smtp_port'))
+        # save() refuses an env file below a symlinked folder: that check runs before podman stores anything
+        folder = self.p.env_file.parent
+        shutil.move(str(folder), str(self.p.root / 'real-config'))
+        os.symlink(self.p.root / 'real-config', folder)
+        code, data = self.apply({'set': {'smtp_password': SECRET, 'log_level': 'debug'}})
+        self.assertEqual((code, data['code']), (1, 'state-dir'))
+        self.assertTrue(data['error'].startswith('沒有做任何變更：'), data['error'])
+        self.assertEqual([c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create']], [])
+
+    def test_a_refusal_after_a_secret_was_stored_says_what_was_stored_and_can_be_finished(self):
+        # Another program edits the env file while podman stores the secret: the secret is in place, the env file
+        # keeps the other program's edit, and the answer says exactly that.
+        self.p.set_shim(loaded=N8N_UNITS, edit_on_secret_create=str(self.p.env_file))
+        code, data = self.apply({'set': {'smtp_password': SECRET, 'log_level': 'debug'}})
+        self.assertEqual((code, data['code']), (1, 'partial'))
+        self.assertIn('已保存「SMTP 密碼」；「記錄等級」沒有保存', data['error'])
+        self.assertIn('在套用時被其他程式修改了', data['error'])
+        self.assertIn('重新套用', data['error'])
+        self.assertNotIn('沒有做任何變更', data['error'])
+        text = self.p.env_file.read_text(encoding='utf-8')
+        self.assertNotIn('N8N_LOG_LEVEL', text)
+        self.assertTrue(text.endswith('# edited by install.sh meanwhile\n'))
+        status = self.p.status()
+        self.assertEqual({k: status[k] for k in ('state', 'code', 'kind', 'changes', 'install', 'restart')},
+                         {'state': 'failed', 'code': 'partial', 'kind': 'settings', 'changes': ['smtp_password'],
+                          'install': False, 'restart': ['n8n.service']})
+        self.assertEqual(self.p.run('get')[1]['apply']['code'], 'partial')
+        self.assert_no_secret_anywhere(SECRET, [data])
+        self.p.set_shim(**{**self.p.shim(), 'edit_on_secret_create': ''})
+        code, data = self.apply({})  # 重新套用: the stored secret takes effect
+        self.assertEqual((code, data['again'], data['changes'], data['restart']),
+                         (0, True, ['smtp_password'], ['n8n.service']))
+        self.assertEqual(self.restarts(), [['--user', 'try-restart', 'n8n.service']])
+        self.assertEqual(self.p.status()['state'], 'succeeded')
+
+    def test_a_replay_asks_the_questions_of_its_run_again(self):
+        manifest = copy.deepcopy(N8N)
+        manifest['fields'][0]['confirm_change'] = '會影響排程觸發的時間。'
+        self.p.write_manifest(manifest)
+        (self.p.home / 'install-exit').write_text('3')
+        code, data = self.apply({'set': {'timezone': 'UTC'}, 'confirm': ['timezone']})
+        self.assertEqual((code, self.p.status()['state']), (0, 'failed'))
+        (self.p.home / 'install-exit').unlink()
+        for request in ({}, {'confirm': []}, {'confirm': ['log_level']}):
+            with self.subTest(request=request):
+                code, data = self.apply(request)
+                self.assertEqual((code, data['code'], data['field']), (1, 'confirm-required', 'timezone'))
+                self.assertIn('會影響排程觸發的時間。', data['error'])
+        self.assertEqual(len(self.p.script_calls('install')), 1)  # nothing ran again
+        self.assertEqual(self.apply({'set': {'log_level': 'debug'}, 'confirm': True})[1]['code'], 'input')
+        code, data = self.apply({'confirm': True})
+        self.assertEqual((code, data['again'], data['changes']), (0, True, ['timezone']))
+        self.assertEqual(self.p.script_calls('install')[-1].split('|')[2], 'timezone')
+        (self.p.home / 'install-exit').write_text('3')  # the keys of the questions answer them too
+        self.apply({'set': {'timezone': 'Asia/Tokyo'}, 'confirm': ['timezone']})
+        (self.p.home / 'install-exit').unlink()
+        self.assertEqual(self.apply({'confirm': ['timezone']})[0], 0)
+        # a run without questions replays with {}
+        (self.p.home / 'install-exit').write_text('3')
+        self.apply({'set': {'log_level': 'debug', 'timezone': 'UTC'}, 'confirm': ['timezone']})
+        manifest['fields'][0].pop('confirm_change')
+        self.p.write_manifest(manifest)
+        (self.p.home / 'install-exit').unlink()
+        self.assertEqual(self.apply({})[0], 0)
+
+    def test_a_damaged_status_file_never_breaks_get_or_a_replay(self):
+        self.p.state.mkdir(parents=True, exist_ok=True)
+        (self.p.state / 'settings-apply.json').write_text(json.dumps(
+            {'state': 'failed', 'kind': 'settings', 'changes': [{'x': 1}, 'timezone'], 'install': 'yes',
+             'restart': 'n8n.service', 'exit_code': 10 ** 30, 'code': 5, 'log_tail': [1, 2], 'error': 'install failed'}))
+        code, data = self.p.run('get')
+        self.assertEqual((code, data['apply']), (0, {'state': 'failed', 'kind': 'settings', 'error': 'install failed'}))
+        code, data = self.apply({})
+        self.assertEqual((code, data['again'], data['changes'], data['install'], data['restart']), (0, True, [], False, []))
+        (self.p.state / 'settings-apply.json').write_text('{"state": "running", "id": ' + '[' * 30000 + ']' * 30000 + '}')
+        self.assertEqual(self.p.run('get')[1]['apply'], {'state': 'idle'})
 
     def test_env_stored_passwords_stay_in_the_0600_env_file_and_out_of_every_output(self):
         manifest = copy.deepcopy(N8N)  # for an app without a _FILE variable: the env file, mode 0600
