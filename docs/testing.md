@@ -31,6 +31,10 @@ CI 不部署真實 Ubuntu 服務、不登入參考主機、不測試完整災難
 
 真實驗證另使用三個獨立測試單元：一般使用者服務、使用者 Quadlet，以及系統服務。從已登入的 Cockpit 頁面點擊啟動／重新啟動／停止，再由 systemd 狀態及實際 PID 交叉確認；Quadlet 另確認停止後容器移除但服務仍可再啟動。驗證完成後移除測試單元與容器，不對正式應用進行停機測試。
 
+## 應用設定引擎測試
+
+`tests/test_app_settings.py` 測試各 Podman 套件共用的應用設定引擎（`app-settings/`，協定 v2）：在暫存目錄建立假的套件（`scripts/settings.py` 薄殼、引擎複本、`config/settings.json`、記錄參數的假腳本）與應用擁有者的家目錄，`systemctl`、`systemd-run`、`podman`、`git` 換成 PATH 上的替身，透過薄殼執行 `get`／`apply`／`action`／`doc`。涵蓋清單驗證（含與 `settings.schema.json` 的鍵一致）、env 檔保留註解與順序、密碼遮蔽（狀態檔、紀錄、命令列都不得出現）、型別與注入字元、`confirm_change`、`first`、背景服務的 `systemd-run` 命令列、只重新啟動宣告且已載入的服務、`{}` 重新執行、中斷、維護動作、文件 256 KiB 上限、結束碼與「stdout 只有一行 JSON」；`app-settings/VERSIONS` 必須登記目前引擎的 SHA-256。主機有 `jsonschema` 時另以 JSON Schema 檢查兩個範例清單（CI 沒有時略過）。`scripts/check_source.py` 檢查引擎與薄殼沒有 shell 呼叫，並以引擎驗證範例清單。
+
 ## 備份與還原測試
 
 分三層：不需設備的單元與來源檢查、頁面 fixture 瀏覽器測試，以及兩台隔離實驗室設備上的端到端測試。**備份還原測試不得使用正式應用或其資料；正式主機上只允許經負責人同意的示範應用實測（見 [current-state.md](current-state.md)）。**
