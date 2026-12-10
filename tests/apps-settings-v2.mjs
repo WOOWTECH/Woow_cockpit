@@ -64,12 +64,13 @@ function fakeCockpit(){
     if(cmd==='app-stats'){const n=++window.statsCalls;return {unit:id,units:[{id,active:'active',memory:400*MiB,cpu_nsec:1e9+n*3e9},{id:id+'-db.service',active:'active',memory:112*MiB,cpu_nsec:5e8},{id:'x.service',active:'inactive',memory:null,cpu_nsec:null}],cpus:4,sampled_ns:1e12+n*3e9};}
     if(cmd==='app-boot-get')return {unit:id,kind:'quadlet',unit_file_state:'generated',wanted_by:['default.target'],...boot(id)};
     if(cmd==='app-settings-get'){
+      if(fx.failGet){fx.failGet=false;throw Error('read failed');}
       if(id==='n8n.service')return n8nGet();
       if(id==='woowtechbot.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
       if(id==='woow-tailscale.service')return {ok:false,code:'not-installed',field:'',message:'這個帳號還沒有安裝 Tailscale（找不到 ~/.config/woow-tailscale/tailscale.env）。'};
       if(id==='omnigent-server.service')return {ok:true,schema:1,package_version:'0.21.0-3',settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:''},info:{},admin:{ok:true,username:'admin',password:'current'},apply:{state:'idle'}};
       return {ok:true,schema:2,app:'woow-code-server',title:'code-server',package_version:'4.139.1-12',installed:true,fields:[],values:{},actions:[],apply:{state:'idle'},docs:{}};}
-    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;return r;}
+    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;if(r.transportError)throw Error('connection lost');return r;}
       if(!request.set&&!request.clear){fx.apply={...fx.apply,state:'queued',finished_at:undefined};fx.polls=0;
         return {ok:true,started:true,id:'again',again:true,changes:fx.apply.changes||[],...(fx.apply.kind==='action'?{action:fx.apply.action}:{})};}
       for(const [k,v] of Object.entries(request.set||{}))fx.values[k]=k==='smtp_password'?{set:true}:v;
@@ -81,7 +82,9 @@ function fakeCockpit(){
     throw Error('unexpected '+cmd);};
   const later=fn=>window.syncTransport?queueMicrotask(fn):setTimeout(fn,5);
   window.cockpit={jump:p=>window.calls.push(['jump',p]),spawn(argv){window.calls.push(argv);let stream=()=>{},input;
-    const promise=new Promise((resolve,reject)=>later(()=>{try{stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}}));
+    const promise=new Promise((resolve,reject)=>later(()=>{try{
+      if(argv[1]==='app-settings-get' && window.fx.holdNextGet){window.fx.holdNextGet=false;const snapshot=answer(argv,input);window.releaseHeldGet=()=>{stream(JSON.stringify(snapshot));resolve('');};return;}
+      stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}}));
     promise.stream=fn=>{stream=fn;};promise.input=data=>{input=data;window.inputs.push([argv[1],data]);};promise.close=()=>{};return promise;}};
 }
 
@@ -348,7 +351,39 @@ try{
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText('「n8n」（帳號 alice）：結果未確認：套件超過 90 秒沒有回覆',{exact:false}).waitFor();
   await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
-  assert.equal(await form.locator('#setting-smtp_port').isDisabled(),false,'the form is usable again');
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  assert.equal(await form.locator('#setting-smtp_port').isDisabled(),false,'the form is usable after checking');
+  await fx(()=>{window.fx.next={transportError:true};window.fx.failGet=true;});
+  getsBeforeAnswer=await count('app-settings-get');
+  await form.locator('#setting-smtp_port').fill('2526');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText('「n8n」（帳號 alice）：結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
+  await form.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>window.fx.failGet===false);
+  await form.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  await fx(()=>{window.fx.next={transportError:true};window.fx.apply={id:'20261209-102500-79',state:'running',kind:'settings',changes:['smtp_port']};window.fx.polls=0;});
+  await form.locator('#setting-smtp_port').fill('2527');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText(/上次套用（.*）已完成：SMTP 連接埠。/).waitFor({timeout:20000});
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  // A read begun before a lost response is not sufficient to check the operation.
+  await form.locator('#setting-smtp_port').fill('2528');
+  await fx(()=>{window.fx.holdNextGet=true;window.releaseHeldGet=null;window.fx.next={transportError:true};});
+  const getsBeforeRace=await count('app-settings-get');
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await p.waitForFunction(()=>window.fx.next===null);
+  await fx(()=>window.releaseHeldGet());
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>=n+2,getsBeforeRace);
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
   await form.locator('#setting-smtp_port').fill('465');
   // Package text cannot write lines of its own into a dialog: a label and a confirmation text with line breaks, a
   // line separator, a bidi override and another account's name stay on their own line, cut; the dialog ends with

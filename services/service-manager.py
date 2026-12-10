@@ -79,7 +79,8 @@ SETTINGS_SCOPE = ('MemoryMax=256M', 'MemorySwapMax=0', 'TasksMax=256', 'KillSign
 SETTINGS_GRACE = 15   # seconds RuntimeMaxSec adds to the helper's own timeout
 SETTINGS_LINGER = 2   # seconds the output may stay open after the command ended (held by a process it left behind)
 # Settings calls of one owner running at once (the page runs up to three when an app opens: get, guide, changelog), so
-# one owner's package holds at most SETTINGS_SLOTS x MemoryMax (768 MiB) at a time. A further call waits for a free
+# active calls occupy at most SETTINGS_SLOTS scopes; abandoned scopes can remain and are not covered by this limit.
+# A further call waits for a free
 # place for up to SETTINGS_SLOT_WAIT seconds, then is refused.
 SETTINGS_SLOTS = 3
 SETTINGS_SLOT_WAIT = 10
@@ -93,10 +94,10 @@ LOG_TAIL = 512 * 1024
 # A run id of the engine (20261209-101500-4242), as the page sends it back to say which failed run it replays.
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z')
 UNCONFIRMED = {
-    'apply': '結果未確認：套件超過 90 秒沒有回覆，這次套用已被中止，可能已經保存了部分新的值（例如密碼），但背景套用沒有開始。'
-             '請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存或按「重新套用」。',
-    'action': '結果未確認：套件超過 90 秒沒有回覆，這次維護動作已被中止，可能沒有開始。請按「重新讀取設定」查看上次執行的狀態，'
-              '需要時再執行一次。'}
+    'apply': '結果未確認：未能取得可靠的套用結果，設定可能已經保存或背景作業已開始。'
+             '請按「重新讀取設定」確認目前的值與上次作業狀態，再決定下一步。',
+    'action': '結果未確認：未能取得可靠的維護動作結果，動作可能已經開始或完成。'
+              '請按「重新讀取設定」確認上次作業狀態，確認前不要重複執行。'}
 STALE_RUN = '上次的作業已經不是頁面顯示的那一次（可能已在其他分頁或由其他人重新套用、或有新的作業）；這次沒有執行。已重新讀取狀態，請確認後再操作。'
 OWNER_JSON_DEPTH = 32  # nesting of the owner's answer; a get answer nests 4 deep
 OWNER_JSON_DIGITS = 64  # digits of one number in the owner's answer or the page's request
@@ -923,7 +924,8 @@ def changing(scope, app_id, label, package, args, payload):
     having started: the audit says unconfirmed, and the page gets code unconfirmed with how to check."""
     try:
         data = run_settings(scope, package, args, payload)
-    except SettingsTimeout:
+    except ServiceError:
+        # The owner command may have changed state before its output or execution failed.
         audit(scope, app_id, label, 'unconfirmed')
         return {'ok': False, 'code': 'unconfirmed', 'error': UNCONFIRMED[args[0]]}
     except SystemExit:

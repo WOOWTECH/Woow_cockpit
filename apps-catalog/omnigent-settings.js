@@ -91,13 +91,14 @@ window.woowAppSettings = (() => {
   const get = app => run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get);
 
   async function load(app, ctx) {
-    const s = stateOf(app);
+    const s = stateOf(app), readSeq = s.readSeq = (s.readSeq || 0) + 1;
     s.loading = true; s.error = ''; paint(app, ctx);
     try {
       const data = await get(app);
+      if (readSeq !== s.readSeq) return;
       if (!data.ok) throw Error(REFUSALS[data.code] || data.message || '無法讀取設定。');
-      s.data = data;
-    } catch (e) { if (s.data) s.notice = '無法重新讀取設定：' + e.message; else s.error = e.message; }
+      s.data = data; s.readFailed = false;
+    } catch (e) { if (readSeq !== s.readSeq) return; s.readFailed = true; if (s.data) s.notice = (s.notice.includes('結果未確認') ? s.notice.split(' 無法重新讀取設定：')[0] + ' ' : '') + '無法重新讀取設定：' + e.message; else s.error = e.message; }
     s.loading = false;
     if (running(s)) schedule(app, ctx); else s.applying = false;
     paint(app, ctx);
@@ -113,7 +114,8 @@ window.woowAppSettings = (() => {
       s.timer = 0;
       if (!s.section?.isConnected) return;
       if (Date.now() > s.pollUntil) { s.applying = false; s.pollUntil = 0; s.notice = '套用超過 30 分鐘仍未結束，請到「日誌」查看。'; paint(app, ctx); return; }
-      try { const data = await get(app); if (data.ok) s.data = data; } catch { /* the server may be restarting: ask again */ }
+      const readSeq = s.readSeq = (s.readSeq || 0) + 1;
+      try { const data = await get(app); if (readSeq === s.readSeq && data.ok) s.data = data; } catch { /* the server may be restarting: ask again */ }
       if (running(s)) { paint(app, ctx); schedule(app, ctx); return; }
       s.applying = false; s.pollUntil = 0;
       if (s.data?.apply?.state === 'succeeded') s.draft = {};
@@ -148,13 +150,13 @@ window.woowAppSettings = (() => {
 
   async function start(app, ctx, request, question) {
     const s = stateOf(app);
-    if (!window.confirm(question)) return;
+    if (s.unconfirmed || !window.confirm(question)) return;
     s.applying = true; s.revealed = ''; s.notice = ''; s.invalid = ''; paint(app, ctx);
     try {
       const result = await run(['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), TIMEOUT.apply);
       if (!result.ok) {
         s.applying = false; s.invalid = result.field || ''; s.notice = REFUSALS[result.code] || result.message || '設定沒有套用。';
-        if (result.code === 'unconfirmed') { s.notice = `${who(app)}：${s.notice}`; await load(app, ctx); return; }  // stopped at its deadline
+        if (result.code === 'unconfirmed') { s.unconfirmed = true; s.notice = `${who(app)}：${s.notice}`; await load(app, ctx); return; }  // stopped at its deadline
         paint(app, ctx); return;
       }
       delete s.draft.admin_password;
@@ -162,15 +164,15 @@ window.woowAppSettings = (() => {
       paint(app, ctx);
       schedule(app, ctx);
     } catch (e) {
-      s.applying = false;
-      if (e.unconfirmed) { s.notice = `${who(app)}：結果未確認：頁面等了太久沒有收到回覆，套用可能已經完成、還在進行或已被中止；已重新讀取設定，請確認目前的值與上次套用的狀態。`; await load(app, ctx); return; }
-      s.notice = `${who(app)}的設定沒有套用：${e.message}`; paint(app, ctx);
+      s.applying = false; s.unconfirmed = true;
+      s.notice = `${who(app)}：結果未確認：頁面沒有收到可靠的回覆，套用可能已經完成、還在進行或已被中止；請確認目前的值與上次套用的狀態。`;
+      await load(app, ctx);
     }
   }
 
   function save(app, ctx) {
     const s = stateOf(app);
-    if (!s.data || s.applying) return;
+    if (!s.data || s.applying || s.unconfirmed) return;
     const request = changes(s);
     s.notice = ''; s.invalid = '';
     if (!Object.keys(request).length) { s.notice = REFUSALS['no-change']; paint(app, ctx); return; }
@@ -249,7 +251,7 @@ window.woowAppSettings = (() => {
       if (!s.loading) section.append(button('重新讀取', 'action', () => load(app, ctx)));
       return;
     }
-    const busy = s.applying || running(s), form = el('div', undefined, 'app-settings');
+    const busy = s.applying || running(s) || s.unconfirmed, form = el('div', undefined, 'app-settings');
     for (const [name, label, type, placeholder, hint] of FIELDS) {
       const id = `omnigent-${name.replaceAll('_', '-')}`;
       const l = el('label'); l.htmlFor = id; l.append(document.createTextNode(label), el('span', name, 'field-key'));
@@ -274,6 +276,11 @@ window.woowAppSettings = (() => {
     const apply = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app, ctx)); apply.disabled = busy;
     const notice = el('p', s.notice, 'notice-line'); notice.setAttribute('role', 'alert');
     form.append(apply, notice);
+    if (s.unconfirmed) {
+      const ack = button('已檢查目前狀態', 'link', () => { s.unconfirmed = false; s.notice = ''; paint(app, ctx); });
+      ack.disabled = s.readFailed || s.loading || s.applying || running(s);
+      form.append(ack);
+    }
     section.append(form, applyStatus(app, ctx, s, busy));
     const info = s.data.info || {}, more = el('details', undefined, 'settings-info'), list = el('dl', undefined, 'details');
     for (const [label, value] of [['日常帳號（runner 登入用）', info.operator_username], ['網頁位址', info.bind && info.port ? `${info.bind}:${info.port}` : ''],
@@ -281,7 +288,7 @@ window.woowAppSettings = (() => {
       list.append(el('dt', label), el('dd', value || '—'));
     }
     more.append(el('summary', '其他項目（由安裝程式管理）'), list, el('p', '這些項目請用套件的 scripts/install.sh 變更。', 'muted'));
-    const reload = button('重新讀取設定', 'link', () => { s.notice = ''; load(app, ctx); }); reload.disabled = s.loading;
+    const reload = button('重新讀取設定', 'link', async () => { await load(app, ctx); if (!s.readFailed && !s.unconfirmed) { s.notice = ''; paint(app, ctx); } }); reload.disabled = s.loading;
     section.append(more, reload);
   }
 

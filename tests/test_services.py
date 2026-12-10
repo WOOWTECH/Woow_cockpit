@@ -780,6 +780,16 @@ class AppSettingsV2Contract(unittest.TestCase):
             self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
         self.assertRegex(self.commands('/usr/bin/logger')[-1][-1], r'settings-apply\[smtp_host\] result=unconfirmed\Z')
 
+    def test_change_with_unreadable_result_is_unconfirmed_and_audited(self):
+        # The package can change state before returning invalid or excessive output.
+        for verb in ('apply', 'action'):
+            with self.subTest(verb=verb), patch.object(manager, 'run_settings', side_effect=manager.ServiceError('bad output')), \
+                    patch.object(manager, 'audit') as log:
+                result = manager.changing(None, 'n8n.service', 'settings-' + verb, 'n8n', [verb], '{}')
+                self.assertEqual(result['code'], 'unconfirmed')
+                self.assertIn('結果未確認', result['error'])
+                log.assert_called_once_with(None, 'n8n.service', 'settings-' + verb, 'unconfirmed')
+
     def test_output_too_deep_too_large_or_not_finite_is_no_answer_never_a_crash(self):
         deep = '[' * 100000 + ']' * 100000
         nested = json.dumps(dict(V2_GET, pad=json.loads('[' * 40 + ']' * 40)))

@@ -28,16 +28,18 @@ function fakeCockpit(){
     if(cmd==='app-boot-get')return {unit:id,kind:'quadlet',unit_file_state:'generated',wanted_by:['default.target'],boot_target:'default.target',linger:true,starts_at_boot:true,restart:'always',restart_sec:'10s',restarts:0};
     // Every other app's package is too old for the settings contract here (the helper's exit 3 message).
     if(cmd==='app-settings-get'&&id!=='omnigent-server.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
-    if(cmd==='app-settings-get'){if(['queued','running'].includes(fx.apply.state)&&++fx.polls>=2){fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-08T09:01:30+0800',admin:fx.result};Object.assign(fx.settings,fx.pending||{});fx.admin={...fx.admin,password:'current'};}
+    if(cmd==='app-settings-get'){if(fx.failGet){fx.failGet=false;throw Error('read failed');}if(['queued','running'].includes(fx.apply.state)&&++fx.polls>=2){fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-08T09:01:30+0800',admin:fx.result};Object.assign(fx.settings,fx.pending||{});fx.admin={...fx.admin,password:'current'};}
       else if(fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:'2026-12-08T09:01:00+0800',log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
       return {ok:true,schema:1,package_version:fx.package_version,settings:{...fx.settings},info:fx.info,admin:fx.admin,apply:fx.apply};}
     if(cmd==='app-settings-show-password')return fx.admin.password==='current'?{ok:true,username:'admin',admin_password:'Shown-Secret-1'}:{ok:false,code:'password-not-current',field:'',message:'not current'};
-    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;return r;}
+    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;if(r.transportError)throw Error('connection lost');return r;}
       const changes=Object.keys(request);fx.pending=Object.fromEntries(Object.entries(request).filter(([k])=>k!=='admin_password'));fx.polls=0;
       fx.apply={state:'queued',changes:changes.length?['admin_username','base_url','mcp_public_base_url','features','admin_password'].filter(k=>changes.includes(k)):(fx.apply.changes||[])};return {ok:true,started:true,id:'t',changes:fx.apply.changes};}
     throw Error('unexpected '+cmd);};
   window.cockpit={jump:p=>window.calls.push(['jump',p]),spawn(argv){window.calls.push(argv);let stream=()=>{},input;
-    const promise=new Promise((resolve,reject)=>setTimeout(()=>{try{stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}},5));
+    const promise=new Promise((resolve,reject)=>setTimeout(()=>{try{
+      if(argv[1]==='app-settings-get' && window.fx.holdNextGet){window.fx.holdNextGet=false;const snapshot=answer(argv,input);window.releaseHeldGet=()=>{stream(JSON.stringify(snapshot));resolve('');};return;}
+      stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}},5));
     promise.stream=fn=>{stream=fn;};promise.input=data=>{input=data;window.inputs.push([argv[1],data]);};promise.close=()=>{};return promise;}};
 }
 
@@ -160,6 +162,46 @@ try{
   await section.getByRole('button',{name:'重新讀取設定'}).click();
   await section.getByText('Omnigent 沒有在執行，暫時無法確認密碼狀態。').waitFor();
   assert.equal(await p.locator('#omnigent-admin-username').isDisabled(),false);
+
+  // A lost apply response followed by a failed read must retain the unknown-result warning.
+  await fx(()=>{window.fx.next={transportError:true};window.fx.failGet=true;});
+  await p.locator('#omnigent-base-url').fill('https://new.example.com');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await section.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await fx(()=>{window.fx.failGet=true;});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>window.fx.failGet===false);
+  await section.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await section.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByRole('button',{name:'已檢查目前狀態'}).click();
+  // A slow pre-operation read cannot overwrite a newer post-operation result.
+  await p.locator('#omnigent-base-url').fill('https://requested.example.com');
+  await fx(()=>{window.fx.holdNextGet=true;window.releaseHeldGet=null;window.fx.next={transportError:true};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
+  await fx(()=>{window.fx.settings.base_url='https://new-read.example.com';window.fx.info={...window.fx.info,operator_username:'new-operator'};});
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await p.waitForFunction(()=>window.fx.next===null);
+  await section.getByRole('button',{name:'已檢查目前狀態'}).waitFor();
+  await p.waitForFunction(()=>!document.querySelector('.app-settings .notice-line')?.textContent?.includes('無法重新讀取'));
+  await fx(()=>window.releaseHeldGet());
+  await p.waitForTimeout(100);
+  await section.getByRole('button',{name:'已檢查目前狀態'}).click();
+  await section.getByText('new-operator',{exact:true}).waitFor({state:'attached'});
+  // A delayed background poll cannot replace a newer manual read either.
+  await fx(()=>{window.fx.apply={state:'queued',changes:['features']};window.fx.polls=0;window.releaseHeldGet=null;});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>window.fx.apply.state==='running');
+  await fx(()=>{window.fx.holdNextGet=true;});
+  await p.waitForFunction(()=>typeof window.releaseHeldGet==='function',null,{timeout:20000});
+  await fx(()=>{window.fx.apply={state:'idle'};window.fx.info={...window.fx.info,operator_username:'latest-operator'};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText('latest-operator',{exact:true}).waitFor({state:'attached'});
+  await fx(()=>window.releaseHeldGet());
+  await p.waitForTimeout(100);
+  assert.equal(await section.getByText('latest-operator',{exact:true}).count(),1,'late poll cannot replace the latest read');
 
   // The helper fails (here: a package without settings.py): with settings read before they stay and the
   // failure is said; on a fresh page the message replaces the form, with a way to ask again.
