@@ -874,7 +874,7 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertIn('result=refused:stale-run', self.commands('/usr/bin/logger')[-1][-1])
 
     def test_bound_replay_requires_a_known_engine_and_never_downgrades(self):
-        for version in (None, '', '2.0.2', '2.0.3-rc1', '2.0.4', '3.0.0', 203, [], '2.0.03'):
+        for version in (None, '', '2.0.2', '2.0.3-rc1', '2.0.4-rc1', '2.0.5', '3.0.0', 203, [], '2.0.03'):
             with self.subTest(version=version):
                 self.package(get=dict(self.FAILED, engine=version))
                 got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
@@ -882,6 +882,17 @@ class AppSettingsV2Contract(unittest.TestCase):
                 self.assertEqual(got['code'], 'replay-unsupported')
                 self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get'])
                 self.assertIn('result=refused:replay-unsupported', self.commands('/usr/bin/logger')[-1][-1])
+
+    def test_bound_replay_accepts_each_audited_engine(self):
+        for version in ('2.0.3', '2.0.4'):
+            with self.subTest(version=version):
+                self.package(get=dict(self.FAILED, engine=version))
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                           json.dumps({'id': self.RUN, 'confirm': True}))
+                self.assertTrue(got['started'])
+                self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get', 'apply'])
+                self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']),
+                                 {'id': self.RUN, 'confirm': True})
 
     def test_engine_stale_refusal_is_forwarded_after_race(self):
         self.package(get=self.FAILED, apply={'ok': False, 'code': 'stale-run', 'error': 'run changed'})

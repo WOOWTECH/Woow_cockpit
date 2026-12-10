@@ -85,7 +85,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: WOOWTECH/Woow_cockpit
-          ref: 07c1731e0087e78274d846d540e377fc8159e379
+          ref: 5ecf10e7f8bd1a24b9af36b0caa3783f6041b8df
           path: fixtures/engine
           persist-credentials: false
       - name: Checkout reviewed Omnigent candidate and history
@@ -106,7 +106,7 @@ jobs:
           cache-dependency-path: source/package-lock.json
       - name: Verify pinned sources and required history
         run: |
-          test "$(git -C fixtures/engine rev-parse HEAD)" = 07c1731e0087e78274d846d540e377fc8159e379
+          test "$(git -C fixtures/engine rev-parse HEAD)" = 5ecf10e7f8bd1a24b9af36b0caa3783f6041b8df
           test "$(git -C fixtures/omnigent rev-parse HEAD)" = 276368831822465c3feb01d62d65949b8afe34e4
           git -C fixtures/omnigent cat-file -e b53624b55b29fa761b10c77f311152178b590cfc:scripts/settings.py
           git -C source cat-file -e d52d08f5ff9390b71260ecc42db027561e540738:app-settings/woow_app_settings.py

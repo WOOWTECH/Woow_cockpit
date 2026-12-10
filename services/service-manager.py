@@ -94,7 +94,7 @@ LOG_TAIL = 512 * 1024
 # A run id of the engine (20261209-101500-4242), as the page sends it back to say which failed run it replays.
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z')
 # Exact releases audited to enforce replay ID inside the engine lock; unknown versions fail closed.
-BOUND_REPLAY_ENGINES = ('2.0.3',)
+BOUND_REPLAY_ENGINES = ('2.0.3', '2.0.4')
 REPLAY_UNSUPPORTED = '這個套件的設定引擎不支援安全的指定作業重新套用；請更新套件後再試。'
 UNCONFIRMED = {
     'apply': '結果未確認：未能取得可靠的套用結果，設定可能已經保存或背景作業已開始。'
