@@ -133,7 +133,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### get
 
 ```json
-{"ok": true, "schema": 2, "engine": "2.0.3", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
+{"ok": true, "schema": 2, "engine": "2.0.4", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
  "installed": true,
  "fields": [{"key": "smtp_password", "label": "SMTP 密碼", "description": "…", "type": "password", "group": "app",
              "apply": "runtime", "required": false, "readonly": false, "maxlength": 1024, "clearable": true,
@@ -220,3 +220,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### 綁定重新執行的作業（引擎 2.0.3）
 
 重新執行可送 `{"id": "先前顯示的作業 id"}`，需要確認時送 `{"id": "…", "confirm": true}`。引擎持有設定鎖時重新讀取最後一次作業；id 不符或狀態不是 failed／interrupted 時回 `stale-run`，不啟動動作。id 不能和 set／clear 一起送。不帶 id 的舊式重新執行仍可用，無法保證綁定；呼叫端必須確認引擎支援後才依賴此保護。Cockpit helper 也必須透傳 id，舊版 helper 會移除它。
+
+### systemd 狀態確認（引擎 2.0.4）
+
+設定鎖內以 `systemctl --user show` 檢查背景服務的載入與執行狀態。服務不存在或確定已停止才允許繼續；執行中與啟停轉換中的服務回 `busy`。無法連線、逾時或狀態無法辨識時回 `systemd-unavailable`，在寫入 env、secret 或作業檔之前停止。狀態讀取失敗時不把執行中的作業推定為中斷。
