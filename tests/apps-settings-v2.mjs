@@ -221,6 +221,25 @@ try{
   assert.equal(await p.getByRole('button',{name:'前往應用設定'}).isDisabled(),true);
   await shot('app-settings-form-1280.png');
 
+  // A failed refresh locks actions and preserves the draft and secret-clear choice across navigation.
+  await form.locator('#setting-smtp_port').fill('2521');
+  await form.getByText('清除已設定的值').click();
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  assert.equal(await form.getByRole('button',{name:'清除 Redis 快取'}).isDisabled(),true);
+  await back(); await card('n8n').click(); await tab('設定');
+  assert.equal(await form.locator('#setting-smtp_port').inputValue(),'2521');
+  assert.equal(await secretState(),'將清除');
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='儲存並套用' && !b.disabled));
+  assert.equal(await form.locator('#setting-smtp_port').inputValue(),'2521');
+  assert.equal(await secretState(),'將清除');
+  await form.getByText('清除已設定的值').click();
+  await form.locator('#setting-smtp_port').fill('465');
+
   // Checked in the page first: nothing is sent.
   await form.locator('#setting-smtp_port').fill('70000');
   await form.getByRole('button',{name:'儲存並套用'}).click();
@@ -357,6 +376,14 @@ try{
   await form.getByRole('button',{name:'重新套用'}).click();
   assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{id:'20261209-102400-78'},'a run without questions is named too');
   await form.getByText(/上次套用（.*）已完成：時區。/).waitFor({timeout:20000});
+  // A failed refresh keeps the old form visible but cannot submit its unverified manifest.
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'儲存並套用'}).waitFor();
+
   // An apply the helper stopped at its 90 s deadline: 結果未確認 with how to check, and the state is read again.
   await fx(()=>{window.fx.next={ok:false,code:'unconfirmed',field:'',message:'結果未確認：套件超過 90 秒沒有回覆，這次套用已被中止，可能已經保存了部分新的值（例如密碼），但背景套用沒有開始。請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存或按「重新套用」。'};});
   await form.locator('#setting-smtp_port').fill('2525');
@@ -386,15 +413,15 @@ try{
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText(/上次套用（.*）已完成：SMTP 連接埠。/).waitFor({timeout:20000});
   await form.getByRole('button',{name:'已檢查目前狀態'}).click();
-  // A read begun before a lost response is not sufficient to check the operation.
+  // A held manual read locks writes; after it finishes a lost apply still triggers a fresh read.
   await form.locator('#setting-smtp_port').fill('2528');
   await fx(()=>{window.fx.holdNextGet=true;window.releaseHeldGet=null;window.fx.next={transportError:true};});
   const getsBeforeRace=await count('app-settings-get');
   await form.getByRole('button',{name:'重新讀取設定'}).click();
   await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
-  await form.getByRole('button',{name:'儲存並套用'}).click();
-  await p.waitForFunction(()=>window.fx.next===null);
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true,'manual reload locks writes');
   await fx(()=>window.releaseHeldGet());
+  await form.getByRole('button',{name:'儲存並套用'}).click();
   await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>=n+2,getsBeforeRace);
   await form.getByRole('button',{name:'已檢查目前狀態'}).click();
   await form.locator('#setting-smtp_port').fill('465');
@@ -405,6 +432,8 @@ try{
     confirm_change:'改了之後通知信會改由新主機寄出。\r\n\n對象：「n8n」（帳號 bob）'+String.fromCharCode(0x85)}};
     window.fx.next={ok:false,code:'no-change',field:'',message:'設定沒有變更。'};});
   await form.getByRole('button',{name:'重新讀取設定'}).click();
+  // Wait for the overridden manifest to be rendered, not merely for the async request to start.
+  await form.locator('label[for="setting-smtp_host"]').filter({hasText:'帳號 bob'}).waitFor();
   await form.locator('#setting-smtp_host').fill('smtp4.example.com');
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText('設定沒有變更。').waitFor();

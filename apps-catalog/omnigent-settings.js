@@ -157,7 +157,7 @@ window.woowAppSettings = (() => {
 
   async function start(app, ctx, request, question, bound = false) {
     const s = stateOf(app);
-    if (s.unconfirmed || !window.confirm(question)) return;
+    if (s.unconfirmed || s.loading || s.readFailed || !window.confirm(question)) return;
     s.applying = true; s.revealed = ''; s.notice = ''; s.invalid = ''; paint(app, ctx);
     try {
       const result = await run([bound ? 'app-settings-omnigent-action' : 'app-settings-apply', app.scope, app.main.id], JSON.stringify(request), TIMEOUT.apply);
@@ -182,7 +182,7 @@ window.woowAppSettings = (() => {
 
   function save(app, ctx) {
     const s = stateOf(app);
-    if (!s.data || s.applying || s.unconfirmed) return;
+    if (!s.data || s.applying || s.unconfirmed || s.loading || s.readFailed) return;
     const request = changes(s);
     s.notice = ''; s.invalid = '';
     if (!Object.keys(request).length) { s.notice = REFUSALS['no-change']; paint(app, ctx); return; }
@@ -272,7 +272,7 @@ window.woowAppSettings = (() => {
       if (!s.loading) section.append(button('重新讀取', 'action', () => load(app, ctx)));
       return;
     }
-    const busy = s.applying || running(s) || s.unconfirmed, form = el('div', undefined, 'app-settings');
+    const busy = s.applying || running(s) || s.unconfirmed || s.loading || s.readFailed, form = el('div', undefined, 'app-settings');
     for (const [name, label, type, placeholder, hint] of FIELDS) {
       const id = `omnigent-${name.replaceAll('_', '-')}`;
       const l = el('label'); l.htmlFor = id; l.append(document.createTextNode(label), el('span', name, 'field-key'));
@@ -294,7 +294,7 @@ window.woowAppSettings = (() => {
         const b = button('顯示目前密碼', 'link', () => reveal(app, ctx)); b.disabled = busy; form.append(b);
       }
     }
-    const apply = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app, ctx)); apply.disabled = busy;
+    const apply = button((s.applying || running(s)) ? '套用中…' : '儲存並套用', 'action primary', () => save(app, ctx)); apply.disabled = busy;
     const notice = el('p', s.notice, 'notice-line'); notice.setAttribute('role', 'alert');
     form.append(apply, notice);
     if (s.unconfirmed) {

@@ -186,6 +186,17 @@ try{
   await section.getByText('Omnigent 沒有在執行，暫時無法確認密碼狀態。').waitFor();
   assert.equal(await p.locator('#omnigent-admin-username').isDisabled(),false);
 
+  // A failed refresh locks writes while preserving a draft until a successful read.
+  const originalBase = await p.locator('#omnigent-base-url').inputValue();
+  await p.locator('#omnigent-base-url').fill('https://draft.example.com');
+  await fx(()=>{window.fx.failGet=true;});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  assert.equal(await section.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  assert.equal(await p.locator('#omnigent-base-url').inputValue(),'https://draft.example.com');
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.locator('#omnigent-base-url').fill(originalBase);
+
   // A lost apply response followed by a failed read must retain the unknown-result warning.
   await fx(()=>{window.fx.next={transportError:true};window.fx.failGet=true;});
   await p.locator('#omnigent-base-url').fill('https://new.example.com');
@@ -199,18 +210,14 @@ try{
   await section.getByText('無法重新讀取設定',{exact:false}).waitFor();
   await section.getByRole('button',{name:'重新讀取設定'}).click();
   await section.getByRole('button',{name:'已檢查目前狀態'}).click();
-  // A slow pre-operation read cannot overwrite a newer post-operation result.
+  // A held manual read prevents writes; an unknown result is then checked with a new read.
   await p.locator('#omnigent-base-url').fill('https://requested.example.com');
   await fx(()=>{window.fx.holdNextGet=true;window.releaseHeldGet=null;window.fx.next={transportError:true};});
   await section.getByRole('button',{name:'重新讀取設定'}).click();
   await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
-  await fx(()=>{window.fx.settings.base_url='https://new-read.example.com';window.fx.info={...window.fx.info,operator_username:'new-operator'};});
+  assert.equal(await section.getByRole('button',{name:'儲存並套用'}).isDisabled(),true,'manual reload locks writes');
+  await fx(()=>{window.fx.settings.base_url='https://new-read.example.com';window.fx.info={...window.fx.info,operator_username:'new-operator'};window.releaseHeldGet();});
   await section.getByRole('button',{name:'儲存並套用'}).click();
-  await p.waitForFunction(()=>window.fx.next===null);
-  await section.getByRole('button',{name:'已檢查目前狀態'}).waitFor();
-  await p.waitForFunction(()=>!document.querySelector('.app-settings .notice-line')?.textContent?.includes('無法重新讀取'));
-  await fx(()=>window.releaseHeldGet());
-  await p.waitForTimeout(100);
   await section.getByRole('button',{name:'已檢查目前狀態'}).click();
   await section.getByText('new-operator',{exact:true}).waitFor({state:'attached'});
   // A delayed background poll cannot replace a newer manual read either.

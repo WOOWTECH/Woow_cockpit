@@ -143,7 +143,7 @@ window.woowPackageSettings = (() => {
   function forget(app) {
     if (!supports(app)) return;
     const s = stateOf(app);
-    if (s.loading || s.applying || running(s) || s.unconfirmed) return;
+    if (s.loading || s.applying || running(s) || s.unconfirmed || s.readFailed) return;
     Object.assign(s, { data: null, error: '', draft: {}, clear: new Set(), notice: '', invalid: '', fieldError: '', focus: '',
       docs: {}, advancedOpen: false });
   }
@@ -302,7 +302,7 @@ window.woowPackageSettings = (() => {
 
   async function submit(app, request, question, args) {
     const s = stateOf(app);
-    if (s.unconfirmed || !window.confirm(question)) return;
+    if (s.unconfirmed || s.loading || s.readFailed || !window.confirm(question)) return;
     s.applying = true; s.notice = ''; s.invalid = ''; s.fieldError = ''; paint(app);
     try {
       const result = await run(args || ['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), args ? TIMEOUT.action : TIMEOUT.apply);
@@ -339,7 +339,7 @@ window.woowPackageSettings = (() => {
 
   function save(app) {
     const s = stateOf(app);
-    if (!s.data || s.applying || running(s) || s.unconfirmed) return;
+    if (!s.data || s.applying || running(s) || s.unconfirmed || s.loading || s.readFailed) return;
     s.notice = ''; s.invalid = ''; s.fieldError = '';
     const request = collect(s);
     if (request.error) { refuse(s, ...request.error); paint(app); return; }
@@ -583,7 +583,7 @@ window.woowPackageSettings = (() => {
       section.append(el('p', '這台的應用套件使用較舊的設定格式，這個頁面無法顯示；請先更新應用套件並執行一次安裝或升級。', 'bad'));
       return;
     }
-    const busy = s.applying || running(s) || s.unconfirmed;
+    const busy = s.applying || running(s) || s.unconfirmed || Boolean(s.loading) || s.readFailed;
     const fields = fieldsOf(s), actions = (Array.isArray(s.data.actions) ? s.data.actions : []).filter(a => a && typeof a.id === 'string');
     // Progress and failures first: a failed apply explains itself above the form, next to 重新套用.
     section.append(applyStatus(app, s, busy));
@@ -605,7 +605,7 @@ window.woowPackageSettings = (() => {
       form.append(more);
     }
     if (!fields.length) form.append(el('p', '這個套件沒有可在這裡調整的設定項目。', 'muted'));
-    const save_ = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app));
+    const save_ = button((s.applying || running(s)) ? '套用中…' : '儲存並套用', 'action primary', () => save(app));
     save_.disabled = busy || !fields.some(f => !locked(s, f));
     const notice = el('p', s.notice, 'notice-line');
     notice.setAttribute('role', 'alert');
@@ -617,7 +617,7 @@ window.woowPackageSettings = (() => {
     }
     section.append(form);
     if (actions.length) section.append(actionsBlock(app, s, actions, busy));
-    const reload = button('重新讀取設定', 'link', () => { s.invalid = ''; s.fieldError = ''; load(app, true).then(() => { if (!s.readFailed && !s.unconfirmed) s.notice = ''; paint(app); }); });
+    const reload = button('重新讀取設定', 'link', () => { s.invalid = ''; s.fieldError = ''; const pending = load(app, true); paint(app); pending.then(() => { if (!s.readFailed && !s.unconfirmed) s.notice = ''; paint(app); }); });
     reload.disabled = Boolean(s.loading) || s.applying || running(s);
     section.append(reload);
     if (s.focus) {  // once, after a refusal: the field to fix, in view

@@ -73,6 +73,7 @@ sudo python3 scripts/manage.py install
 | `app-settings-get <範圍> <主要服務>` | — | 套件 `scripts/settings.py get` 的回覆（協定 v2；Omnigent 為協定 1）。密碼欄位的值一律改寫成 `{"set": true\|false}`。 |
 | `app-settings-apply <範圍> <主要服務>` | 標準輸入一個 JSON 物件（≤ 64 KiB）：`{"set": {…}, "clear": […], "confirm": […]}`；重新執行上次失敗或中斷的作業時送 `{"id": "<那次作業的 id>"}`，那次作業有要確認的事時送 `{"confirm": true, "id": …}`（`confirm: true` 只能用在重新執行，而且一定要帶 id）；不帶 id 的 `{}` 仍可用。Omnigent 仍是協定 1 的 `{欄位: 文字}`。 | 套件的回覆，例如 `{"ok": true, "started": true, "id", "changes"}`；套件拒絕時 `{"ok": false, "code", "field", "message"}`。helper 自己也會用這個格式回 `stale-run`（指定的作業已經不是最後一次）與 `unconfirmed`（逾時被中止，見下方）。 |
 | `app-settings-action <範圍> <主要服務> <動作 id>` | 標準輸入 `{"confirm": true}` 或 `{}` | 同上，`{"ok": true, "started": true, "id", "action"}`；逾時時 `unconfirmed` |
+| `app-settings-omnigent-action <範圍> <主要服務>` | 僅 Omnigent；標準輸入為綁定請求：`{"operation":"retry","id":"…"}`，或 `{"operation":"sync-admin","id":null,"state":"idle","admin":"pending","username":"…"}`（其他狀態需填對應 id）。 | 套件在鎖內重驗作業與管理員狀態；不支援新協定或狀態已變更時拒絕，逾時或回覆不可靠時為 `unconfirmed`。 |
 | `app-settings-doc <範圍> <主要服務> guide\|changelog` | — | `{"ok": true, "doc", "path", "markdown", "truncated"}`（helper 接受最多 2 MiB 的輸出） |
 | `app-stats <範圍> <主要服務>` | — | `{"unit", "units": [{"id", "active", "memory", "cpu_nsec"}], "cpus", "sampled_ns"}`：應用各元件的 `MemoryCurrent`、`CPUUsageNSec`（未追蹤時為 null），以及取樣時的 CLOCK_MONOTONIC 奈秒 |
 | `app-boot-get <範圍> <主要服務>` | — | `{"unit", "kind", "unit_file_state", "wanted_by", "boot_target", "linger", "starts_at_boot", "restart", "restart_sec", "restarts"}` |
