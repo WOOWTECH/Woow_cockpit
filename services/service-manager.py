@@ -93,6 +93,9 @@ ERROR_LIMIT = 16 * 1024
 LOG_TAIL = 512 * 1024
 # A run id of the engine (20261209-101500-4242), as the page sends it back to say which failed run it replays.
 RUN_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z')
+# Exact releases audited to enforce replay ID inside the engine lock; unknown versions fail closed.
+BOUND_REPLAY_ENGINES = ('2.0.3',)
+REPLAY_UNSUPPORTED = '這個套件的設定引擎不支援安全的指定作業重新套用；請更新套件後再試。'
 UNCONFIRMED = {
     'apply': '結果未確認：未能取得可靠的套用結果，設定可能已經保存或背景作業已開始。'
              '請按「重新讀取設定」確認目前的值與上次作業狀態，再決定下一步。',
@@ -630,14 +633,15 @@ def replay(request):
 def settings_request(data):
     """Protocol 2: {"set": {field: value}, "clear": [field], "confirm": [field]}, shape only. A replay (neither set nor
     clear) may name the failed run it replays, {"id": "<run id>"}, as the page showed it; answering that run's
-    questions with "confirm": true needs the id (the package's own confirm: true answers whatever run is the last one,
-    so the helper checks that it is still the one the admin was asked about: app_settings())."""
+    questions with "confirm": true needs the id. Bound replay requires a known engine that checks the id under its lock.
+    Unbound legacy replay remains available and does not provide that guarantee."""
     bad = ServiceError('設定內容格式不正確。')
     if set(data) - {'set', 'clear', 'confirm', 'id'} or not isinstance(data.get('set', {}), dict):
         raise bad
     if not all(isinstance(key, str) and FIELD_KEY.fullmatch(key) for key in data.get('set', {})):
         raise bad
-    if 'id' in data and (not replay(data) or not isinstance(data['id'], str) or not RUN_ID.fullmatch(data['id'])):
+    if 'id' in data and (not replay(data) or 'set' in data or 'clear' in data
+                         or not isinstance(data['id'], str) or not RUN_ID.fullmatch(data['id'])):
         raise bad
     for name in ('clear', 'confirm'):
         names = data.get(name, [])
@@ -896,16 +900,18 @@ def app_settings(scope, app_id, verb, raw=None):
                     audit(scope, app_id, f'settings-apply[{names}]', 'refused:' + audit_code(current.get('code')))
                     return refusal(current)
                 check_request(request, declared_fields(current))
+                if 'id' in request and current.get('engine') not in BOUND_REPLAY_ENGINES:
+                    audit(scope, app_id, f'settings-apply[{names}]', 'refused:replay-unsupported')
+                    return {'ok': False, 'code': 'replay-unsupported', 'field': '', 'message': REPLAY_UNSUPPORTED}
                 last = current.get('apply') if isinstance(current.get('apply'), dict) else {}
                 shown = last.get('id') == request.get('id') and last.get('state') in ('failed', 'interrupted')
                 if 'id' in request and not shown:
                     # Another run is the last one now (a second tab or admin replayed it, or a new one failed): the
                     # questions the admin answered were about the run shown. Not replayed. The package is asked the
-                    # moment after this get; a run that starts and fails within that second is not told apart here
-                    # (the engine would have to take the id, which needs a new engine version).
+                    # The engine checks the same id again under its lock after this advisory pre-check.
                     audit(scope, app_id, f'settings-apply[{names}]', 'refused:stale-run')
                     return {'ok': False, 'code': 'stale-run', 'field': '', 'message': STALE_RUN}
-            payload = json.dumps({key: value for key, value in request.items() if key != 'id'}, ensure_ascii=False)
+            payload = json.dumps(request, ensure_ascii=False)
     if verb == 'get':
         data = run_settings(scope, package, ['get'])
         return masked(data) if data['ok'] else refusal(data)
@@ -954,6 +960,39 @@ def app_settings_action(scope, app_id, action_id, raw):
     else:
         data = current
         audit(scope, app_id, label, 'refused:' + audit_code(data.get('code')))
+    return data if data['ok'] else refusal(data)
+
+
+def omnigent_bound_action(scope, app_id, raw):
+    """Protocol 1 explicit action; only a package advertising the bound-actions contract may receive it."""
+    if app_id != 'omnigent-server.service':
+        raise ServiceError('此應用沒有這個設定操作。')
+    package = settings_package(scope, app_id)
+    request = strict_object(raw)
+    op = request.get('operation')
+    if op == 'retry':
+        if set(request) != {'operation', 'id'} or not isinstance(request['id'], str) or not RUN_ID.fullmatch(request['id']):
+            raise ServiceError('設定內容格式不正確。')
+    elif op == 'sync-admin':
+        if (set(request) != {'operation', 'id', 'state', 'admin', 'username'}
+                or request['state'] not in ('idle', 'succeeded', 'failed', 'interrupted')
+                or request['admin'] not in ('pending', 'missing')
+                or not isinstance(request['username'], str) or not 0 < len(request['username']) <= 254
+                or (request['id'] is None and request['state'] != 'idle')
+                or (request['id'] is not None and (not isinstance(request['id'], str) or not RUN_ID.fullmatch(request['id'])))):
+            raise ServiceError('設定內容格式不正確。')
+    else:
+        raise ServiceError('設定內容格式不正確。')
+    label = f'settings-omnigent[{op}]'
+    current = run_settings(scope, package, ['get'])
+    if not current['ok']:
+        audit(scope, app_id, label, 'refused:' + audit_code(current.get('code')))
+        return refusal(current)
+    if current.get('schema') != 1 or type(current.get('bound_actions')) is not int or current['bound_actions'] != 1:
+        audit(scope, app_id, label, 'refused:action-unsupported')
+        return {'ok': False, 'code': 'action-unsupported', 'field': '',
+                'message': '這個套件尚不支援安全的指定作業；請更新套件。'}
+    data = changing(scope, app_id, label, package, ['action'], json.dumps(request, ensure_ascii=False))
     return data if data['ok'] else refusal(data)
 
 
@@ -1049,6 +1088,8 @@ def main(argv):
         return app_settings(scope, argv[2], command.removeprefix('app-settings-'))
     if command == 'app-settings-apply' and len(argv) == 3:
         return app_settings(scope, argv[2], 'apply', sys.stdin.read(SETTINGS_INPUT + 1))
+    if command == 'app-settings-omnigent-action' and len(argv) == 3:
+        return omnigent_bound_action(scope, argv[2], sys.stdin.read(SETTINGS_INPUT + 1))
     if command == 'app-settings-action' and len(argv) == 4:
         return app_settings_action(scope, argv[2], argv[3], sys.stdin.read(SETTINGS_INPUT + 1))
     if command == 'app-settings-doc' and len(argv) == 4:

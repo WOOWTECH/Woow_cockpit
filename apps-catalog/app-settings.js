@@ -555,11 +555,15 @@ window.woowPackageSettings = (() => {
           .filter(f => f?.confirm_change).map(f => `・${line(f.label || f.key, 80)}：${line(f.confirm_change, 500)}`);
       const question = (isAction ? `確定要對${who(app)}再執行一次${what}？` : `確定要重新套用${who(app)}上次沒有完成的${what}？`)
         + (questions.length ? `\n\n請再次確認：\n${questions.join('\n')}` : '') + target(app);
-      const shownRun = typeof a.id === 'string' && a.id ? { id: a.id } : {};
-      const again = button(isAction ? '再執行一次' : '重新套用', 'action',
-        () => submit(app, questions.length ? { confirm: true, ...shownRun } : shownRun, question));
-      again.disabled = busy;
+      const validId = typeof a.id === 'string' && a.id.length <= 64 && /^[A-Za-z0-9]/.test(a.id)
+        && !/[^A-Za-z0-9._:-]/.test(a.id);
+      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => {
+        if (!validId) return;
+        submit(app, questions.length ? { confirm: true, id: a.id } : { id: a.id }, question);
+      });
+      again.disabled = busy || !validId;
       box.append(again);
+      if (!validId) box.append(el('p', '無法確認上次作業的識別碼，不能安全重新執行。請重新讀取設定；若仍無法確認，請檢查日誌並聯絡管理員。', 'notice-inline'));
     }
     return box;
   }

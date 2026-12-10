@@ -30,8 +30,9 @@ function fakeCockpit(){
     if(cmd==='app-settings-get'&&id!=='omnigent-server.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
     if(cmd==='app-settings-get'){if(fx.failGet){fx.failGet=false;throw Error('read failed');}if(['queued','running'].includes(fx.apply.state)&&++fx.polls>=2){fx.apply={...fx.apply,state:'succeeded',finished_at:'2026-12-08T09:01:30+0800',admin:fx.result};Object.assign(fx.settings,fx.pending||{});fx.admin={...fx.admin,password:'current'};}
       else if(fx.apply.state==='queued')fx.apply={...fx.apply,state:'running',started_at:'2026-12-08T09:01:00+0800',log_tail:['install.sh: rendering units','<img src=x onerror=alert(1)> rendering']};
-      return {ok:true,schema:1,package_version:fx.package_version,settings:{...fx.settings},info:fx.info,admin:fx.admin,apply:fx.apply};}
+      return {ok:true,schema:1,...(fx.bound?{bound_actions:1}:{}),package_version:fx.package_version,settings:{...fx.settings},info:fx.info,admin:fx.admin,apply:fx.apply};}
     if(cmd==='app-settings-show-password')return fx.admin.password==='current'?{ok:true,username:'admin',admin_password:'Shown-Secret-1'}:{ok:false,code:'password-not-current',field:'',message:'not current'};
+    if(cmd==='app-settings-omnigent-action'){const request=JSON.parse(input);fx.polls=0;fx.apply={id:'new-run',state:'queued',changes:request.operation==='retry'?fx.apply.changes:[]};return {ok:true,started:true,id:'new-run',changes:fx.apply.changes};}
     if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;if(r.transportError)throw Error('connection lost');return r;}
       const changes=Object.keys(request);fx.pending=Object.fromEntries(Object.entries(request).filter(([k])=>k!=='admin_password'));fx.polls=0;
       fx.apply={state:'queued',changes:changes.length?['admin_username','base_url','mcp_public_base_url','features','admin_password'].filter(k=>changes.includes(k)):(fx.apply.changes||[])};return {ok:true,started:true,id:'t',changes:fx.apply.changes};}
@@ -141,9 +142,12 @@ try{
   assert.equal(await section.locator('pre b').count(),0);
   await shot('omnigent-settings-failed-1280.png');
   await fx(()=>{window.fx.result={ok:true,username:'admin',action:'none',password:'current'};});
-  await section.getByRole('button',{name:'重新套用'}).click();
-  assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
-  await section.getByText(/上次套用（2026\/12\/08 09:01）已完成：功能旗標。/).waitFor({timeout:20000});
+  const oldReplay=section.getByRole('button',{name:'重新套用'});
+  assert.equal(await oldReplay.isDisabled(),true);
+  await section.getByText('這個套件無法安全指定要重試的作業',{exact:false}).waitFor();
+  const beforeReplay=await fx(()=>window.calls.filter(c=>c[1]==='app-settings-apply').length);
+  await oldReplay.evaluate(b=>b.click());
+  assert.equal(await fx(()=>window.calls.filter(c=>c[1]==='app-settings-apply').length),beforeReplay);
 
   // A replaced secret that is not applied yet, and a missing account: apply the saved settings.
   for(const [state,label,text] of [['pending','把保存的密碼套用到帳號','這裡保存的密碼還沒套用到「admin」。'],['missing','建立這個管理員帳號','帳號「admin」還不存在。']]){
@@ -151,9 +155,28 @@ try{
     await section.getByRole('button',{name:'重新讀取設定'}).click();
     await section.getByText(text).waitFor();
     const before=await settingsCalls('app-settings-apply');
-    await section.getByRole('button',{name:label}).click();
-    await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-apply').length>n,before);
-    assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
+    const accountAction=section.getByRole('button',{name:label});
+    assert.equal(await accountAction.isDisabled(),true);
+    await section.getByText('這個套件無法安全指定要執行的作業',{exact:false}).waitFor();
+    await accountAction.evaluate(b=>b.click());
+    assert.equal(await settingsCalls('app-settings-apply'),before);
+  }
+
+  // A new package advertises the explicit protocol; failed settings retry carries the displayed id.
+  await fx(()=>{window.fx.bound=true;window.fx.apply={id:'20261209-120000-44',state:'failed',changes:['features']};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  const boundReplay=section.getByRole('button',{name:'重新套用'});
+  await boundReplay.waitFor(); assert.equal(await boundReplay.isEnabled(),true);
+  await boundReplay.click();
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{operation:'retry',id:'20261209-120000-44'});
+  await section.getByText(/已完成/).waitFor({timeout:20000});
+  for(const [state,label] of [['pending','把保存的密碼套用到帳號'],['missing','建立這個管理員帳號']]){
+    await fx(s=>{window.fx.admin={...window.fx.admin,password:s};window.fx.apply={state:'idle'};},state);
+    await section.getByRole('button',{name:'重新讀取設定'}).click();
+    const action=section.getByRole('button',{name:label}); await action.waitFor();
+    assert.equal(await action.isEnabled(),true); await action.click();
+    assert.match(dialogs.at(-1),/完整安裝程式.*拉取映像.*更動服務 unit.*重新啟動服務.*帳號及服務初始化/);
+    assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{operation:'sync-admin',id:null,state:'idle',admin:state,username:'admin'});
     await section.getByText(/已完成/).waitFor({timeout:20000});
   }
 
@@ -202,6 +225,34 @@ try{
   await fx(()=>window.releaseHeldGet());
   await p.waitForTimeout(100);
   assert.equal(await section.getByText('latest-operator',{exact:true}).count(),1,'late poll cannot replace the latest read');
+
+  // While a manual read is held, a scheduled poll must not supersede it or strand loading.
+  await fx(()=>{window.fx.apply={state:'queued',changes:['features']};window.fx.polls=0;window.releaseHeldGet=null;});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>window.fx.apply.state==='running');
+  await fx(()=>{window.fx.holdNextGet=true;});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
+  const heldReads=await settingsCalls('app-settings-get');
+  await p.waitForTimeout(3500);
+  assert.equal(await settingsCalls('app-settings-get'),heldReads,'poll waits while manual read is in flight');
+  await fx(()=>window.releaseHeldGet());
+  await p.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='重新讀取設定' && !b.disabled));
+  assert.equal(await section.getByRole('button',{name:'重新讀取設定'}).isEnabled(),true,'manual loading clears');
+
+  // A long-running unknown operation keeps its unknown warning when the polling deadline is reached.
+  await fx(()=>{window.fx.next={transportError:true};window.fx.apply={state:'running',changes:['features']};window.fx.polls=0;});
+  await p.locator('#omnigent-base-url').fill('https://timeout.example.com');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await fx(()=>{window.savedDateNow=Date.now;Date.now=()=>window.savedDateNow()+31*60*1000;});
+  await section.getByText('套用超過 30 分鐘仍未結束',{exact:false}).waitFor({timeout:10000});
+  await section.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  assert.equal(await section.getByRole('button',{name:'套用中…'}).isDisabled(),true);
+  assert.equal(await section.getByRole('button',{name:'已檢查目前狀態'}).isDisabled(),true);
+  await fx(()=>{Date.now=window.savedDateNow;window.fx.apply={state:'idle'};});
+  await section.getByRole('button',{name:'重新讀取設定'}).click();
+  await section.getByRole('button',{name:'已檢查目前狀態'}).click();
 
   // The helper fails (here: a package without settings.py): with settings read before they stay and the
   // failure is said; on a fresh page the message replaces the form, with a way to ask again.
