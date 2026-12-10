@@ -33,10 +33,10 @@ class LegacyBrowser(unittest.TestCase):
         before = sum(c.startswith('systemd-run') for c in fixture.calls())
         with tempfile.TemporaryDirectory() as tmp:
             helper_file = Path(tmp) / 'old_helper.py'
-            helper_file.write_bytes(subprocess.check_output(['git', 'show', '717be1d7:services/service-manager.py'], cwd=ROOT))
+            helper_file.write_bytes(subprocess.check_output(['git', 'show', '717be1d7384c1b51b21a7e15e0a4fad41f811c38:services/service-manager.py'], cwd=ROOT))
             spec = importlib.util.spec_from_file_location('legacy_service_manager', helper_file)
             helper = importlib.util.module_from_spec(spec); spec.loader.exec_module(helper)
-            legacy_ui = subprocess.check_output(['git', 'show', '717be1d7:apps-catalog/omnigent-settings.js'], cwd=ROOT)
+            legacy_ui = subprocess.check_output(['git', 'show', '717be1d7384c1b51b21a7e15e0a4fad41f811c38:apps-catalog/omnigent-settings.js'], cwd=ROOT)
             seen = []
 
             def run_settings(scope, package, args, payload=None, **kwargs):

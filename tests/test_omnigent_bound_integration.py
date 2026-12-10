@@ -77,7 +77,7 @@ class OmnigentBoundIntegration(unittest.TestCase):
         self.assertEqual(sum(c.startswith('systemd-run') for c in self.fixture.calls()), before)
 
     def test_replacement_with_old_package_never_replays(self):
-        old = subprocess.check_output(['git', '-C', OMNIGENT_ROOT, 'show', 'HEAD:scripts/settings.py'])
+        old = subprocess.check_output(['git', '-C', OMNIGENT_ROOT, 'show', 'b53624b55b29fa761b10c77f311152178b590cfc:scripts/settings.py'])
         def downgrade():
             (self.fixture.repo / 'scripts/settings.py').write_bytes(old)
         result = self.call(downgrade)

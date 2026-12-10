@@ -8,7 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -66,8 +66,10 @@ class ReplayIntegration(unittest.TestCase):
 
     def test_engine_replaced_after_get_by_202_does_not_replay(self):
         def downgrade():
-            shutil.copyfile(ROOT / 'app-settings/woow_app_settings.py',
-                            self.pkg.pkg / 'scripts/lib/woow_app_settings.py')
+            old = subprocess.check_output(['git', '-C', str(ROOT), 'show',
+                                           'd52d08f5ff9390b71260ecc42db027561e540738:app-settings/woow_app_settings.py'])
+            self.assertNotEqual(old, (Path(ENGINE_ROOT) / 'app-settings/woow_app_settings.py').read_bytes())
+            (self.pkg.pkg / 'scripts/lib/woow_app_settings.py').write_bytes(old)
         result = self.call_helper(downgrade)
         self.assertEqual(result['code'], 'input')
         self.assertEqual(self.sent, [{'id': self.run_id}])
