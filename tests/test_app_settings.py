@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / 'app-settings'
@@ -1066,6 +1067,69 @@ class Commands(unittest.TestCase):
         self.p.write_manifest(manifest)
         (self.p.home / 'install-exit').unlink()
         self.assertEqual(self.apply({})[0], 0)
+
+    def test_new_run_ids_have_randomness_even_with_same_time_and_pid(self):
+        with patch.object(engine.time, 'strftime', return_value='20261209-101500'), \
+             patch.object(engine.os, 'getpid', return_value=4242):
+            ids = [engine.new_id() for _ in range(1000)]
+        self.assertEqual(len(set(ids)), len(ids))
+        for run_id in ids:
+            self.assertRegex(run_id, r'^20261209-101500-4242-[0-9a-f]{32}$')
+            self.assertLessEqual(len(run_id), 64)
+
+    def test_bound_replay_accepts_historical_time_pid_id(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.apply({'set': {'timezone': 'UTC'}})
+        status = self.p.status()
+        old_id = '20261209-101500-4242'
+        status['id'] = old_id
+        (self.p.state / 'settings-apply.json').write_text(json.dumps(status))
+        (self.p.home / 'install-exit').unlink()
+        code, result = self.apply({'id': old_id})
+        self.assertEqual((code, result['again']), (0, True))
+
+    def test_bound_replay_rejects_a_changed_run_before_starting(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.assertEqual(self.apply({'set': {'timezone': 'UTC'}})[0], 0)
+        first = self.p.status()['id']
+        self.assertEqual(self.apply({'set': {'timezone': 'Asia/Tokyo'}})[0], 0)
+        second = self.p.status()['id']
+        self.assertNotEqual(first, second)
+        before = self.p.status()
+        calls = list(self.p.script_calls('install'))
+        code, result = self.apply({'id': first, 'confirm': True})
+        self.assertEqual((code, result['code']), (1, 'stale-run'))
+        self.assertEqual(self.p.status(), before)
+        self.assertEqual(self.p.script_calls('install'), calls)
+        (self.p.home / 'install-exit').unlink()
+        code, result = self.apply({'id': second})
+        self.assertEqual((code, result['again']), (0, True))
+        self.assertEqual(self.p.status()['state'], 'succeeded')
+
+    def test_bound_action_replay_still_requires_its_confirmation(self):
+        text = self.p.env_file.read_text().replace('EXECUTIONS_MODE=regular', 'EXECUTIONS_MODE=queue')
+        self.p.env_file.write_text(text)
+        (self.p.home / 'clear-redis-exit').write_text('5')
+        self.p.run('action', 'clear-redis', stdin={'confirm': True})
+        run_id = self.p.status()['id']
+        (self.p.home / 'clear-redis-exit').unlink()
+        self.assertEqual(self.apply({'id': run_id})[1]['code'], 'confirm-required')
+        self.assertEqual(len(self.p.script_calls('clear-redis')), 1)
+        code, result = self.apply({'id': run_id, 'confirm': True})
+        self.assertEqual((code, result['action']), (0, 'clear-redis'))
+        self.assertEqual(len(self.p.script_calls('clear-redis')), 2)
+
+    def test_bound_replay_refuses_wrong_state_and_invalid_requests(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.apply({'set': {'timezone': 'UTC'}})
+        run_id = self.p.status()['id']
+        for request in ({'id': ''}, {'id': None}, {'id': []}, {'id': 'bad id'},
+                        {'id': 'x' * 65}, {'id': run_id, 'set': {}}, {'id': run_id, 'clear': []}):
+            with self.subTest(request=request):
+                self.assertEqual(self.apply(request)[1]['code'], 'input')
+        (self.p.home / 'install-exit').unlink()
+        self.assertEqual(self.apply({'id': run_id})[0], 0)
+        self.assertEqual(self.apply({'id': run_id})[1]['code'], 'stale-run')
 
     def test_a_damaged_status_file_never_breaks_get_or_a_replay(self):
         self.p.state.mkdir(parents=True, exist_ok=True)
