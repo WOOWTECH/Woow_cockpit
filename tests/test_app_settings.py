@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -131,6 +132,46 @@ code=0
 [[ -f $HOME/{name}-exit ]] && code=$(<"$HOME/{name}-exit")
 exit "$code"
 '''
+
+# A custom env list for an app that reads every env name with the prefix APP_ as a HOCON config path (the prefix it gives
+# hocon as HOCON_ENV_OVERRIDE_PREFIX). The deny list has the shapes such a package uses: whole subtrees (APP_N__*,
+# APP_A__B__C__*), exact object-level names that stop an object value for that path while the names below it stay
+# settable (APP_N, APP_A, APP_A__B, APP_A__B__C, APP_A__D__E), a wildcard inside a part (APP_A__D__E__F_*) and patterns
+# around one word.
+APP_DENY = ['PKG_*', '*PASSWORD', '*SECRET', '*TOKEN', '*_KEY', 'APP_AUTH*', 'APP_N', 'APP_N__*', 'APP_A', 'APP_A__B',
+            'APP_A__B__C', 'APP_A__B__C__*', 'APP_A__D__E', 'APP_A__D__E__F_*']
+APP_ENV = 'APP_LOG__LEVEL=warning\nPKG_BIND=127.0.0.1\nPKG_FLAG=0\n'
+
+
+def hocon_manifest(**env_list):
+    """A manifest for such an app: a log level field on an APP_ key, a package key, and the custom env list."""
+    runtime = {'apply': 'runtime', 'restart': ['hocon-app.service']}
+    return {'schema': 2, 'app': 'hocon-app', 'env_file': '.config/hocon-app/app.env', 'units': ['hocon-app.service'],
+            'fields': [
+                {'key': 'log_level', 'label': '記錄等級', 'type': 'select', 'env': 'APP_LOG__LEVEL', **runtime,
+                 'options': [{'value': 'warning', 'label': 'warning'}, {'value': 'debug', 'label': 'debug'}]},
+                {'key': 'flag', 'label': '選項', 'type': 'boolean', 'env': 'PKG_FLAG', 'default': False,
+                 'true_value': '1', 'false_value': '0', **runtime},
+                {'key': 'env_vars', 'label': '自訂環境變數', 'type': 'env_list', 'allow_chars': ' "\'\\$`%',
+                 'deny': APP_DENY, **runtime, **env_list}]}
+
+
+def hocon_path(name, prefix='APP_'):
+    """How hocon 0.44.0 reads an env override with HOCON_ENV_OVERRIDE_PREFIX set to prefix: hocon_tconf collect_envs/4
+    keeps the names that start with the prefix (case-sensitive), env_name_to_path/2 lower-cases the rest, splits it at
+    "__" (string:split/3, all: left to right, like str.split) and drops the empty parts; no part left is not a path
+    (false). None: not an override at all."""
+    if not name.startswith(prefix):
+        return None
+    return tuple(part for part in name[len(prefix):].lower().split('__') if part) or False
+
+
+def hocon_spellings(parts, prefix='APP_'):
+    """Spellings of one HOCON path under prefix: as joined, lower case, repeated, leading and trailing "__"."""
+    joined = '__'.join(parts)
+    return (prefix + joined, prefix + joined.lower(), prefix + '____'.join(parts), prefix + '__' + joined,
+            prefix + joined + '__', prefix.lower() + '__' + '____'.join(parts).lower() + '__')
+
 
 N8N_ENV = '''# ~/.config/n8n/n8n.env: the per-host settings of this n8n install (mode 0600).
 # Format: KEY=value lines only. No quotes, no "export", no "# comment" after a value.
@@ -485,6 +526,202 @@ class Values(unittest.TestCase):
         self.refused(field, [{'name': f'X{i}', 'value': 'a'} for i in range(4)], 'env-too-many')
         self.refused(field, [{'name': 'X', 'value': 'a$b'}], 'unsafe-chars')
         self.assertIn('X', self.refused(field, [{'name': 'X', 'value': 'a\nb'}], 'control-chars'))
+
+    def test_env_names_systemd_would_not_load_are_refused(self):
+        # systemd's EnvironmentFile= keeps only env_name_is_valid() names: ASCII letters, digits and "_", not starting
+        # with a digit. Nothing else reaches the env file.
+        field = make_field(type='env_list', apply='runtime', restart=['demo.service'])
+        for name in ('1X', '9', 'A-B', 'A.B', 'A B', 'A=B', 'A:B', 'A$B', '', '   ', 'X' * 129, chr(0xc4),
+                     'A' + chr(0xe9), 'A' + chr(0x2028) + 'B', 'A' + ZWSP + 'B', 'A' + chr(0xff21)):
+            with self.subTest(name=repr(name)):
+                self.refused(field, [{'name': name, 'value': 'a'}], 'env-name')
+        names = ['_', '_X', 'a1', 'X' * 128, 'Mixed_Case_9']
+        self.assertEqual([e['name'] for e in check(field, [{'name': f' {n} ', 'value': 'a'} for n in names])], names)
+
+    def test_env_lists_refuse_other_spellings_of_a_protected_name(self):
+        # Without hocon_prefix (every manifest written for engine 2.0.4): case is ignored and "__" runs are read as
+        # path separators with the empty parts dropped, as HOCON does; the name as typed is refused as before.
+        field = make_field(type='env_list', apply='runtime', restart=['demo.service'],
+                           deny=['DB_*', 'DIRECT_URL', 'APP_A__B__*'])
+        taken = {'reserved': frozenset({'VALUE'}), 'outside': frozenset({'HOST_PORT'})}
+        listed = '由套件或其他設定項目管理，不能在這裡設定。'
+        for name in ('DB_PASSWORD', 'DIRECT_URL', 'VALUE', 'HOST_PORT', 'PATH', 'LD_PRELOAD',
+                     'APP_A__B__OPTION', 'APP_A__B__'):
+            with self.subTest(name=name):  # refused as typed, with the message of engine 2.0.4
+                self.assertEqual(self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken),
+                                 f'環境變數 {name} {listed}')
+        for name in ('db_password', 'Db_Password', 'direct_url', 'Direct_Url', 'value', 'host_port', 'path', 'Home',
+                     'ld_preload', 'app_a__b__option', 'APP_a__b__option',
+                     'App_A__B__Option',  # case
+                     'DIRECT_URL__', '__DIRECT_URL', 'DIRECT_URL____', 'VALUE__', '__HOST_PORT', 'PATH__',
+                     'APP_A____B__OPTION', 'APP_A______B__X',
+                     'app_a____b__x__',  # repeated and trailing "__", and both
+                     'db__', 'Db__'):  # DB__ matches DB_* as typed; DB is another name
+            with self.subTest(name=name):
+                message = self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken)
+                self.assertIn('是同一個設定', message)
+        # Legitimate names still pass: deeper or sibling paths, other words, and "___" (HOCON reads "_b", not "b").
+        names = ['APP_A__C__OPTION', 'APP_A__BX', 'APP_M__X',
+                 'APP_A___B__X', 'DIRECT_URL_TIMEOUT', 'DB', 'HOST_PORTS', 'VALUE_2', 'HTTPS_PROXY',
+                 'http_proxy', 'FOO', 'foo']
+        self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in names], **taken)], names)
+        # Without hocon_prefix the engine does not know where an app's prefix ends, so it does not apply the HOCON path
+        # rules (an empty part right after the prefix, X and X__, parents): a list for such an app sets hocon_prefix.
+        for name in ('APP___A__B__OPTION', 'APP_A', 'APP_A__B'):
+            with self.subTest(name=name):
+                self.assertEqual(check(field, [{'name': name, 'value': 'a'}], **taken), [{'name': name, 'value': 'a'}])
+
+    def test_taken_keys_need_not_be_in_canonical_form(self):
+        # A field or companion env key or a key outside the block may itself be lower case or have repeated
+        # underscores: every spelling of it is the same setting, with and without hocon_prefix.
+        taken = {'reserved': frozenset({'Foo____Bar', 'APP_x__y'}),
+                 'outside': frozenset({'http_proxy', 'APP_log____level'})}
+        for extra in ({}, {'hocon_prefix': 'APP_'}):
+            field = make_field(type='env_list', apply='runtime', restart=['demo.service'], **extra)
+            for name in ('Foo____Bar', 'APP_x__y', 'http_proxy', 'APP_log____level'):
+                with self.subTest(extra=extra, name=name):  # as typed
+                    self.assertEqual(self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken),
+                                     f'環境變數 {name} 由套件或其他設定項目管理，不能在這裡設定。')
+            for name in ('FOO__BAR', 'foo__bar', 'Foo__Bar__', '__FOO______BAR', 'APP_X__Y', 'app_x____y',
+                         'HTTP_PROXY', 'Http_Proxy', 'http_proxy__', 'APP_LOG__LEVEL', 'app_log__level',
+                         'APP_Log__Level__'):
+                with self.subTest(extra=extra, name=name):
+                    self.assertIn('是同一個設定',
+                                  self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken))
+            names = ['FOO_BAR', 'FOO___BAR', 'HTTPS_PROXY', 'HTTP_PROXY_X', 'APP_LOG__FORMAT', 'APP_X__Z']
+            self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in names], **taken)],
+                             names)
+
+    def test_env_lists_with_a_hocon_prefix_compare_config_paths(self):
+        field = engine.validate_manifest(hocon_manifest(hocon_prefix='APP_'))['fields'][2]
+        taken = {'reserved': frozenset({'APP_LOG__LEVEL', 'PKG_FLAG'}),
+                 'outside': frozenset({'APP_LOG__LEVEL', 'PKG_BIND', 'APP_R__SIZE'})}
+        same, path = '是同一個設定', '上層或下層'
+        cases = {
+            # the prefix variants: empty parts right after APP_ are dropped too
+            'APP___A__B__C__X': same, 'APP_____N__X': same, 'app___n__x': same, 'APP___AUTH__1__X': same,
+            'App_Log__Level': same,
+            # X__ is the path X: the root of a protected subtree, an exact entry, and a key in another spelling
+            'APP___A__B__C': same, 'APP_a__b__c': same, 'APP_n__': same, 'APP_n': same, 'APP_____N': same,
+            'APP___A': same, 'app_a': same,
+            'APP_A__B__': same, 'APP_a__d__e': same, 'APP_LOG__LEVEL__': same, 'APP_r____size': same,
+            'app_a__d__e__f_x': same, 'APP_A__D__E__F': same,  # APP_A__D__E__F__X matches APP_A__D__E__F_* as typed
+            # parents of protected paths (a HOCON value may be a whole object) and parts of a taken key
+            'APP_A__D': path, 'APP_a__d__': path, 'APP_LOG': path, 'APP_R': path, 'APP_LOG__LEVEL__X': path,
+            'APP_r__size__x__y': path,
+        }
+        for name, reason in cases.items():
+            with self.subTest(name=name):
+                self.assertIn(reason, self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken))
+        # An exact entry stops an object value for its path and its parents; the paths below it stay settable unless a
+        # wildcard pattern protects them (APP_A, APP_A__B, APP_A__D__E are exact; APP_A__B__C__* is a subtree).
+        names = ['APP_A__B__X__Y', 'APP_A__B__X', 'APP_A__Q__X__Y', 'APP_A__D__X', 'APP_A__D__E__G',
+                 'APP_A__D__E__G__H', 'APP_A__B__CX', 'APP_A___B__C__X', 'APP_A_B', 'APP_LOG__FORMAT', 'APP_R__COUNT',
+                 'APP_M__X', 'APP_', 'APP___', 'APPN', 'HTTPS_PROXY', 'N', 'pkg']
+        self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in names], **taken)], names)
+        # Two entries for one path: HOCON would apply both, the later name winning; one stays. Without a prefix FOO and
+        # foo are two variables, as before.
+        message = self.refused(field, [{'name': 'APP_M__X', 'value': '1MB'},
+                                       {'name': 'APP_m____x__', 'value': '2MB'}], 'env-duplicate')
+        self.assertIn('APP_M__X', message)
+        self.assertEqual(len(check(field, [{'name': 'FOO', 'value': 'a'}, {'name': 'foo', 'value': 'b'}])), 2)
+
+    def test_exact_deny_entries_protect_a_path_and_its_parents_but_not_below(self):
+        # With hocon_prefix an exact deny entry protects its path in every spelling and every parent of it (an object
+        # value there would replace it); the paths below it stay settable. Only a wildcard protects a subtree: X__*
+        # protects X, everything below X and the parents of X.
+        field = engine.validate_manifest(hocon_manifest(hocon_prefix='APP_'))['fields'][2]
+        exact = [entry[len('APP_'):].split('__') for entry in APP_DENY if entry.startswith('APP_') and '*' not in entry]
+        subtrees = [entry[len('APP_'):-len('__*')].split('__') for entry in APP_DENY if entry.endswith('__*')]
+        self.assertEqual(len(exact), 5)
+        self.assertEqual(len(subtrees), 2)
+        for parts in exact + subtrees:
+            for size in range(1, len(parts) + 1):
+                for name in hocon_spellings(parts[:size]):
+                    with self.subTest(name=name):
+                        self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved')
+        for parts in subtrees:
+            for name in hocon_spellings(parts + ['X']) + hocon_spellings(parts + ['X', 'Y']):
+                with self.subTest(name=name):
+                    self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved')
+        below = [parts + extra for parts in exact for extra in (['X'], ['Q', 'R'], ['G', 'H', 'I'])
+                 if not any((parts + extra)[:len(tree)] == tree for tree in subtrees)]
+        self.assertEqual(len(below), 9)
+        for name in (name for parts in below for name in hocon_spellings(parts)):
+            with self.subTest(name=name):
+                self.assertEqual(check(field, [{'name': name, 'value': 'a'}]), [{'name': name, 'value': 'a'}])
+        # Each shape alone. An exact entry: the path and its parents. A subtree: its root (X__ is the path X), the
+        # parents of the root and what lies below. A wildcard inside the last part (X_*): it also matches X__Y as typed,
+        # so the path X is protected as their parent.
+        same, path, listed = '是同一個設定', '上層或下層', '由套件或其他設定項目管理，不能'
+        shapes = {
+            'APP_A__B': ({'APP_A__B': listed, 'app_a__b__': same, 'APP_A': path, 'APP___a__': path},
+                         ['APP_A__B__X', 'APP_A__B__X__Y', 'APP_A__C', 'APP_AB']),
+            'APP_A__B__*': ({'APP_A__B': same, 'app_a__b__': same, 'APP_A': path, 'APP___a': path,
+                             'APP_A__B__X': listed, 'APP_a____b__x': same},
+                            ['APP_A__C', 'APP_A__C__X', 'APP_A__BX', 'APP_AB']),
+            'APP_A__B_*': ({'APP_A__B_X': listed, 'APP_A__B__X': listed, 'app_a__b_x': same, 'APP_A__B': same,
+                            'app_a__b__': same, 'APP_A': path},
+                           ['APP_A__C', 'APP_A__BX', 'APP_A___B_X', 'APP_AB']),
+        }
+        for pattern, (refused, allowed) in shapes.items():
+            field = make_field(type='env_list', apply='runtime', restart=['demo.service'], deny=[pattern],
+                               hocon_prefix='APP_')
+            for name, reason in refused.items():
+                with self.subTest(pattern=pattern, name=name):
+                    self.assertIn(reason, self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved'))
+            with self.subTest(pattern=pattern, allowed=allowed):
+                self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in allowed])],
+                                 allowed)
+
+    def test_a_wildcard_standing_for_a_separator_matches_as_typed_only(self):
+        # A documented limit: a wildcard that may stand for a "__" separator or for a whole part between two
+        # separators (APP_A__*__B) matches the spelling as typed only, not the same path in another spelling. Deny
+        # lists use X__* for a subtree and wildcards inside one part instead.
+        for extra in ({}, {'hocon_prefix': 'APP_'}):
+            field = make_field(type='env_list', apply='runtime', restart=['demo.service'], deny=['APP_A__*__B'],
+                               **extra)
+            for name in ('APP_A__X__B', 'APP_A____B', 'app_a__x__b'):
+                with self.subTest(extra=extra, name=name):
+                    self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved')
+            with self.subTest(extra=extra, name='APP_A__B'):
+                entries = [{'name': 'APP_A__B', 'value': 'a'}]
+                self.assertEqual(check(field, entries), entries)
+
+    def test_hocon_prefix_is_optional_and_checked(self):
+        plain = engine.validate_manifest(hocon_manifest())['fields'][2]
+        self.assertNotIn('hocon_prefix', plain)
+        self.assertEqual(engine.validate_manifest(hocon_manifest(hocon_prefix='APP_'))['fields'][2]['hocon_prefix'],
+                         'APP_')
+        self.assertEqual(make_field(type='env_list', apply='runtime', restart=['demo.service'],
+                                    hocon_prefix='MY_APP_')['hocon_prefix'], 'MY_APP_')
+        for bad in ('app_', 'APP', 'APP__', '_APP_', 'E', '_', 'MY__APP_', 'APP_ ', 'A' * 32 + '_', '', 1, None):
+            with self.subTest(bad=bad), self.assertRaises(engine.Refusal) as caught:
+                engine.validate_manifest(hocon_manifest(hocon_prefix=bad))
+            self.assertEqual(caught.exception.code, 'manifest-invalid')
+            self.assertIn('fields[2].hocon_prefix', str(caught.exception))
+        with self.assertRaises(engine.Refusal) as caught:
+            make_field(hocon_prefix='APP_')  # env_list only
+        self.assertIn('不認得的鍵 hocon_prefix', str(caught.exception))
+
+    def test_canonical_names_follow_hocon(self):
+        # The canonical form with prefix APP_ groups names exactly as hocon 0.44.0 groups env overrides with that
+        # prefix: every name of up to 7 characters of A, b and _ after APP_.
+        by_path, by_form = {}, {}
+        for rest in (''.join(chars) for size in range(8) for chars in itertools.product('Ab_', repeat=size)):
+            name = 'APP_' + rest
+            path, form = hocon_path(name), engine.env_canonical(name, 'APP_')
+            by_path.setdefault(path, set()).add(form)
+            by_form.setdefault(form, set()).add(path)
+        self.assertGreater(len(by_path), 100)
+        self.assertEqual({path: forms for path, forms in by_path.items() if len(forms) > 1}, {})
+        self.assertEqual({form: paths for form, paths in by_form.items() if len(paths) > 1}, {})
+        self.assertEqual(by_path[False], {'APP_'})
+        self.assertEqual(engine.env_parts('APP___log____level__', 'APP_'), ('APP_', ('LOG', 'LEVEL')))
+        self.assertEqual(engine.env_parts('APP_A___B', 'APP_'), ('APP_', ('A', '_B')))  # "___" is "__" + "_b"
+        self.assertEqual(engine.env_parts('app_a', 'APP_'), ('APP_', ('A',)))  # stricter than hocon, never looser
+        self.assertEqual(engine.env_parts('APPA', 'APP_'), ('', ('APPA',)))
+        self.assertEqual(engine.env_canonical('__db____Host__'), 'DB__HOST')
 
     def test_decode_reports_values_it_would_refuse(self):
         manifest = engine.validate_manifest(copy.deepcopy(N8N))
@@ -884,6 +1121,10 @@ class Commands(unittest.TestCase):
             ({'set': {'env_vars': [{'name': 'HOST_PORT', 'value': '1'}]}}, 'env-reserved'),
             ({'set': {'env_vars': [{'name': 'N8N_HOST', 'value': 'x'}]}}, 'env-reserved'),
             ({'set': {'env_vars': [{'name': 'N8N_SMTP_PASS', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'host_port', 'value': '1'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'N8N_HOST__', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'n8n_smtp_pass', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'N8N-HOST', 'value': 'x'}]}}, 'env-name'),
         ]
         before = self.p.env_file.read_bytes()
         for request, expected in cases:
@@ -1313,6 +1554,140 @@ class PiAgentPackage(unittest.TestCase):
         after = [c['argv'] for c in self.p.calls('systemctl') if {'restart', 'try-restart', 'start'} & set(c['argv'])]
         self.assertEqual(after, restarts)  # no new restart or start
         self.assertEqual(self.p.status()['state'], 'succeeded')
+
+
+class HoconPackage(unittest.TestCase):
+    """An env list that opts in to HOCON paths (hocon_prefix), applied through the stub like the Cockpit helper."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.p = Package(self.temp.name, hocon_manifest(hocon_prefix='APP_'), APP_ENV)
+        self.p.set_shim(loaded=['hocon-app.service'])
+
+    def test_other_spellings_and_parents_of_protected_paths_change_nothing(self):
+        before = self.p.env_file.read_bytes()
+        for name in ('APP_a__b__c__x', 'APP___A__B__C__X', 'APP_A____B__C__X', 'APP_A__B__C', 'APP_A__B', 'APP_a',
+                     'APP_A__D', 'APP_log__level', 'APP_LOG', 'APP_LOG__LEVEL__X', 'APP_n__x', 'pkg_bind'):
+            with self.subTest(name=name):
+                code, data = self.p.run('apply', stdin={'set': {'env_vars': [{'name': name, 'value': 'false'}]}})
+                self.assertEqual((code, data['code'], data['field']), (1, 'env-reserved', 'env_vars'))
+                self.assertIn(name, data['error'])
+        self.assertEqual(self.p.env_file.read_bytes(), before)
+        self.assertEqual(self.p.calls('systemd-run'), [])
+        # Names below the exact entries APP_A, APP_A__B and APP_A__D__E are written and applied.
+        entries = [{'name': 'APP_M__X', 'value': '2MB'},
+                   {'name': 'APP_A__B__X__Y', 'value': '1024'},
+                   {'name': 'APP_A__Q__X__BIND', 'value': '0.0.0.0:8883'},
+                   {'name': 'APP_A__D__E__G', 'value': '/path'},
+                   {'name': 'APP_LOG__FORMAT', 'value': 'json'}]
+        code, data = self.p.run('apply', stdin={'set': {'env_vars': entries}})
+        self.assertEqual((code, data['changes'], data['restart']), (0, ['env_vars'], ['hocon-app.service']), data)
+        code, data = self.p.run('get')
+        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.5', entries))
+        self.assertTrue(self.p.env_file.read_text(encoding='utf-8').startswith(APP_ENV))
+
+
+# Engine 2.0.4 as the reviewed commit of Woow_cockpit PR #34 holds it; its hash must be the one VERSIONS registers.
+ENGINE_204 = ('5ecf10e7f8bd1a24b9af36b0caa3783f6041b8df', '2.0.4')
+# Names a custom env list is for; none of them may change from engine 2.0.4 to 2.0.5 for a 2.0.4 manifest.
+LEGITIMATE = ('HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'LANG', 'N8N_DEFAULT_LOCALE', 'OPENAI_BASE_URL',
+              'NODE_FUNCTION_ALLOW_BUILTIN', 'APP_M__X', 'APP_A__B__X__Y', 'APP_A__Q__X__BIND', 'APP_A__D__E__G',
+              'APP_LOG__FORMAT', 'PI_EXTRA', 'DB', 'HOST', 'PKG', 'FOO', 'foo', '_X')
+
+
+def registered_hash(version):
+    for line in (SOURCE / 'VERSIONS').read_text(encoding='utf-8').splitlines():
+        words = line.split()
+        if words and not line.startswith('#') and words[0] == version:
+            return words[1]
+    return None
+
+
+def spellings(name):
+    """The name and other spellings of it: case, repeated, leading and trailing "__", an empty part after the 1st _."""
+    title = '_'.join(part.capitalize() for part in name.split('_'))
+    return (name, name.lower(), name.upper(), title, name + '__', '__' + name, name.replace('__', '____'),
+            name.replace('_', '___', 1), name.lower() + '__', '__' + title.replace('__', '______'))
+
+
+class Engine204Manifests(unittest.TestCase):
+    """A manifest written for engine 2.0.4 validates to the same manifest, and its custom env list refuses what 2.0.4
+    refused, with the same code and message; the only new refusals are other spellings of names 2.0.4 refused."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not (REPO / '.git').exists():
+            raise unittest.SkipTest('not a git checkout: engine 2.0.4 is read from the history')
+        commit, version = ENGINE_204
+        data = subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:app-settings/woow_app_settings.py'],
+                              capture_output=True, check=True).stdout
+        assert hashlib.sha256(data).hexdigest() == registered_hash(version), 'not the registered engine 2.0.4'
+        cls.temp = tempfile.TemporaryDirectory()
+        path = Path(cls.temp.name) / 'woow_app_settings_204.py'
+        path.write_bytes(data)
+        spec = importlib.util.spec_from_file_location('woow_app_settings_204', path)
+        cls.old = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.old)
+        assert cls.old.ENGINE_VERSION == version
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    CASES = (('n8n', N8N, N8N_ENV), ('pi-agent', PI, ''), ('hocon-app', hocon_manifest(), APP_ENV))
+
+    def test_manifests_validate_the_same(self):
+        for app, manifest, _ in self.CASES:
+            with self.subTest(app=app):
+                self.assertEqual(engine.validate_manifest(copy.deepcopy(manifest)),
+                                 self.old.validate_manifest(copy.deepcopy(manifest)))
+        with self.assertRaises(self.old.Refusal) as caught:  # a manifest that opts in needs engine 2.0.5 or later
+            self.old.validate_manifest(hocon_manifest(hocon_prefix='APP_'))
+        self.assertEqual(caught.exception.code, 'manifest-invalid')
+
+    @staticmethod
+    def outcome(module, manifest, field, outside, entries):
+        try:
+            module.normalize(field, entries, reserved=manifest['reserved'], outside=outside)
+        except module.Refusal as refusal:
+            return refusal.code, str(refusal)
+        return None
+
+    def test_env_lists_refuse_what_2_0_4_refused_and_other_spellings_of_it(self):
+        for app, raw, env_text in self.CASES:
+            manifest = engine.validate_manifest(copy.deepcopy(raw))
+            field = next(f for f in manifest['fields'] if f['type'] == 'env_list')
+            outside = frozenset(m.group(1) for m in map(engine.ENV_LINE.fullmatch, env_text.splitlines()) if m)
+            bases = set(manifest['reserved'] | outside) | set(LEGITIMATE)
+            for pattern in tuple(field['deny']) + engine.ENGINE_DENY:
+                bases.update(pattern.replace('?', 'Q').replace('*', fill) for fill in ('', 'X', 'A__B'))
+            names = {name for base in bases for name in spellings(base) if engine.ENV_KEY.fullmatch(name)}
+
+            def old(name):
+                return self.outcome(self.old, manifest, field, outside, [{'name': name, 'value': 'a'}])
+
+            def new(name):
+                return self.outcome(engine, manifest, field, outside, [{'name': name, 'value': 'a'}])
+
+            added = set()
+            for name in sorted(names):
+                before, after = old(name), new(name)
+                with self.subTest(app=app, name=name):
+                    if before is not None:
+                        self.assertEqual(after, before)
+                    elif after is not None:
+                        added.add(name)
+                        self.assertEqual(after[0], 'env-reserved')
+                        self.assertIn('是同一個設定', after[1])
+                        spelled = [old(other) for other in (name.upper(), engine.env_canonical(name)) if other]
+                        self.assertTrue(any(o and o[0] == 'env-reserved' for o in spelled), (name, spelled))
+            for name in LEGITIMATE:
+                with self.subTest(app=app, legitimate=name):
+                    self.assertEqual(new(name), old(name))
+            self.assertGreater(len(added), 10, app)
+            pair = [{'name': 'FOO', 'value': 'a'}, {'name': 'foo', 'value': 'b'}]
+            self.assertIsNone(self.outcome(engine, manifest, field, outside, pair))  # still two variables
 
 
 class EngineIdentity(unittest.TestCase):

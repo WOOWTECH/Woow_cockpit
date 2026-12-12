@@ -874,7 +874,8 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertIn('result=refused:stale-run', self.commands('/usr/bin/logger')[-1][-1])
 
     def test_bound_replay_requires_a_known_engine_and_never_downgrades(self):
-        for version in (None, '', '2.0.2', '2.0.3-rc1', '2.0.4-rc1', '2.0.5', '3.0.0', 203, [], '2.0.03'):
+        for version in (None, '', '2.0.2', '2.0.3-rc1', '2.0.4-rc1', '2.0.5-rc1', '2.0.6', '3.0.0', 203, [], '2.0.03',
+                        ' 2.0.5', '2.0.5 '):
             with self.subTest(version=version):
                 self.package(get=dict(self.FAILED, engine=version))
                 got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
@@ -884,7 +885,7 @@ class AppSettingsV2Contract(unittest.TestCase):
                 self.assertIn('result=refused:replay-unsupported', self.commands('/usr/bin/logger')[-1][-1])
 
     def test_bound_replay_accepts_each_audited_engine(self):
-        for version in ('2.0.3', '2.0.4'):
+        for version in ('2.0.3', '2.0.4', '2.0.5'):
             with self.subTest(version=version):
                 self.package(get=dict(self.FAILED, engine=version))
                 got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
