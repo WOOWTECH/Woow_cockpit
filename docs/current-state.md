@@ -188,6 +188,20 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.12.1：應用頁分頁對齊外掛與通用設定表單
+
+「工具 → 應用軟體」的應用頁改成和 Home Assistant 外掛頁相同的四個分頁：資訊／相關文件／設定／日誌（PR #33）。「設定」改用通用表單，欄位由各 Podman 套件自己宣告，讀取與套用交給套件內的應用設定引擎（設定協定 v2，引擎正本在 [app-settings/](../app-settings/README.md)，PR #31）。細節見 [apps-catalog/README.md](../apps-catalog/README.md)。
+
+- **資訊**：狀態、套件版本與「變更紀錄」連結、區網／對外連結、啟動／停止整組，新增「重新啟動整組」；「資源用量」（各元件的記憶體合計與 CPU）與「開機與當機」（只顯示，不能切換）。新增 woowtechbot、Tailscale 分組，EMQX、Cloudflare Tunnel 補上選用元件。
+- **相關文件**：套件提供的說明與變更紀錄。Markdown 以純文字建立，不解析 HTML、不載入圖片。
+- **設定**：依套件回傳的欄位產生表單（文字、密碼、選單、開關、數字、網址、Email、自訂環境變數）；密碼不顯示，只標示是否已設定。儲存前列出前後差異與要再確認的事，套用在使用者 systemd 的背景服務進行，頁面顯示進度、失敗原因與紀錄，失敗或中斷可以「重新套用」。卡片、標題與每個確認對話框都寫出應用所屬的帳號。
+- **套件端的設定由各 Podman 套件自己的 PR 提供。** 這一版的 Cockpit 只帶通用表單與 helper；欄位、說明文件與版本都來自套件。2026-12-12 發布時，各 Podman 套件的預設分支都還沒有採用引擎（沒有 `config/settings.json`），所以實際裝置上「設定」會顯示「這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。」、版本顯示「—」、「相關文件」顯示沒有文件。資訊、日誌、應用連結、整組啟停、資源用量與開機卡不需要套件支援，照常可用。
+- **引擎 2.0.4**（PR #34）：重新套用綁定畫面上的那一次作業：作業 id 改為隨機，引擎在自己的鎖內再核對 id 與狀態，不符就不執行；以 systemd 的載入與執行狀態判斷背景作業，無法確定時拒絕變更，不會先寫入設定或密碼。`app-settings/VERSIONS` 登記 `2.0.4  496c0dfb…`，套件要逐位元組複製這份引擎並釘同一個 SHA-256。helper 只把作業 id 交給已審查的引擎 2.0.3、2.0.4；其他版本請使用者先更新套件，不執行。
+- **設定頁的保護**（PR #35）：沒有收到可靠回覆時顯示並保留「結果未確認」，按「已檢查目前狀態」之前不能再送出變更；重新讀取中或讀取失敗時不能送出變更；讀取失敗時保留草稿與「清除已設定的值」的選擇。
+- **Omnigent 設定頁**（協定 1，沿用 2026.12.09.1 的專用頁）：同樣的保護。「重新套用」與「把保存的密碼套用到帳號」／「建立這個管理員帳號」改走新的 helper 指令 `app-settings-omnigent-action`，由套件在鎖內核對作業與管理員狀態。這需要在 `get` 回報 `bound_actions` 的新版 Omnigent 套件（Woow_podman_omnigent_package #18，尚未發布）；目前發布的 0.21.0-4 沒有，這幾個按鈕會停用並提示更新套件，「儲存並套用」與「顯示目前密碼」照常。這一點和 2026.12.09.1 不同：舊版在 0.21.0-4 上可以按「重新套用」，但無法保證重跑的是畫面上的那一次作業。
+- 有 Apporo 雙入口的主機：Apporo 入口有自己的一份應用頁，更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)），Apporo 入口才會換成新的分頁。
+- 驗證：CI 的單元測試（含引擎 `tests/test_app_settings.py` 與 helper `tests/test_services.py`）、兩個品牌安裝後的畫面測試（含 `tests/apps-settings-v2.mjs`、`tests/apps-omnigent-settings.mjs`），以及以固定的引擎提交與 Omnigent 套件候選提交執行、不允許略過的 9 項新舊版串接測試。測試使用假的 systemd／Podman 與瀏覽器模擬尺寸；還沒有在實際裝置上安裝驗收，真實的 user manager、Podman 與升降版流程也還沒驗證。
+
 ## 2026.12.09.1：Omnigent 設定頁
 
 「工具 → 應用軟體 → Omnigent → 設定」可以查看與修改 Omnigent 本身的設定，項目和 WOOW Home Assistant 外掛「設定」頁相同：管理員帳號、管理員密碼、對外網址、MCP 對外網址、功能旗標（PR #30）。其他應用的「設定」頁沒有改變。
