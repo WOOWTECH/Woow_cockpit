@@ -5,6 +5,7 @@ import copy
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -131,6 +132,36 @@ code=0
 [[ -f $HOME/{name}-exit ]] && code=$(<"$HOME/{name}-exit")
 exit "$code"
 '''
+
+# The custom env list of the EMQX Podman package (Woow_podman_emqx config/settings.json with engine 2.0.4): EMQX reads
+# every EMQX_ name as a HOCON config path, and the package protects these paths.
+EMQX_DENY = ['WOOW_*', 'NGROK_*', '*PASSWORD', '*PASSWD', '*SECRET', '*TOKEN', '*_KEY', 'EMQX_AUTHENTICATION*',
+             'EMQX_AUTHORIZATION*', 'EMQX_NODE__*', 'EMQX_DASHBOARD__*', 'EMQX_LISTENERS__TCP__NGROK__*',
+             'EMQX_LISTENERS__WS__ENTRANCE__*', 'EMQX_LISTENERS__WS__DEFAULT__WEBSOCKET__PROXY_*']
+EMQX_ENV = 'EMQX_LOG__CONSOLE__LEVEL=warning\nWOOW_EMQX_BIND=127.0.0.1\nWOOW_EMQX_NGROK=0\n'
+
+
+def emqx_manifest(**env_list):
+    """An EMQX-like manifest: a log level field on an EMQX_ key, a package key, and the custom env list."""
+    runtime = {'apply': 'runtime', 'restart': ['emqx.service']}
+    return {'schema': 2, 'app': 'emqx', 'env_file': '.config/emqx/emqx.env', 'units': ['emqx.service'], 'fields': [
+        {'key': 'log_level', 'label': '記錄等級', 'type': 'select', 'env': 'EMQX_LOG__CONSOLE__LEVEL', **runtime,
+         'options': [{'value': 'warning', 'label': 'warning'}, {'value': 'debug', 'label': 'debug'}]},
+        {'key': 'ngrok', 'label': 'ngrok', 'type': 'boolean', 'env': 'WOOW_EMQX_NGROK', 'default': False,
+         'true_value': '1', 'false_value': '0', **runtime},
+        {'key': 'env_vars', 'label': '自訂環境變數', 'type': 'env_list', 'allow_chars': ' "\'\\$`%', 'deny': EMQX_DENY,
+         **runtime, **env_list}]}
+
+
+def hocon_path(name, prefix='EMQX_'):
+    """How hocon 0.44.0 reads an env override, as EMQX runs it (HOCON_ENV_OVERRIDE_PREFIX=EMQX_): hocon_tconf
+    collect_envs/4 keeps the names that start with the prefix (case-sensitive), env_name_to_path/2 lower-cases the rest,
+    splits it at "__" (string:split/3, all: left to right, like str.split) and drops the empty parts; no part left is
+    not a path (false). None: not an override at all."""
+    if not name.startswith(prefix):
+        return None
+    return tuple(part for part in name[len(prefix):].lower().split('__') if part) or False
+
 
 N8N_ENV = '''# ~/.config/n8n/n8n.env: the per-host settings of this n8n install (mode 0600).
 # Format: KEY=value lines only. No quotes, no "export", no "# comment" after a value.
@@ -485,6 +516,119 @@ class Values(unittest.TestCase):
         self.refused(field, [{'name': f'X{i}', 'value': 'a'} for i in range(4)], 'env-too-many')
         self.refused(field, [{'name': 'X', 'value': 'a$b'}], 'unsafe-chars')
         self.assertIn('X', self.refused(field, [{'name': 'X', 'value': 'a\nb'}], 'control-chars'))
+
+    def test_env_names_systemd_would_not_load_are_refused(self):
+        # systemd's EnvironmentFile= keeps only env_name_is_valid() names: ASCII letters, digits and "_", not starting
+        # with a digit. Nothing else reaches the env file.
+        field = make_field(type='env_list', apply='runtime', restart=['demo.service'])
+        for name in ('1X', '9', 'A-B', 'A.B', 'A B', 'A=B', 'A:B', 'A$B', '', '   ', 'X' * 129, chr(0xc4),
+                     'A' + chr(0xe9), 'A' + chr(0x2028) + 'B', 'A' + ZWSP + 'B', 'A' + chr(0xff21)):
+            with self.subTest(name=repr(name)):
+                self.refused(field, [{'name': name, 'value': 'a'}], 'env-name')
+        names = ['_', '_X', 'a1', 'X' * 128, 'Mixed_Case_9']
+        self.assertEqual([e['name'] for e in check(field, [{'name': f' {n} ', 'value': 'a'} for n in names])], names)
+
+    def test_env_lists_refuse_other_spellings_of_a_protected_name(self):
+        # Without hocon_prefix (every manifest written for engine 2.0.4): case is ignored and "__" runs are read as
+        # path separators with the empty parts dropped, as HOCON does; the name as typed is refused as before.
+        field = make_field(type='env_list', apply='runtime', restart=['demo.service'],
+                           deny=['DB_*', 'DIRECT_URL', 'EMQX_A__B__*'])
+        taken = {'reserved': frozenset({'VALUE'}), 'outside': frozenset({'HOST_PORT'})}
+        listed = '由套件或其他設定項目管理，不能在這裡設定。'
+        for name in ('DB_PASSWORD', 'DIRECT_URL', 'VALUE', 'HOST_PORT', 'PATH', 'LD_PRELOAD',
+                     'EMQX_A__B__OPTION', 'EMQX_A__B__'):
+            with self.subTest(name=name):  # engine 2.0.4 refused these, with the same message
+                self.assertEqual(self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken),
+                                 f'環境變數 {name} {listed}')
+        for name in ('db_password', 'Db_Password', 'direct_url', 'Direct_Url', 'value', 'host_port', 'path', 'Home',
+                     'ld_preload', 'emqx_a__b__option', 'EMQX_a__b__option',
+                     'Emqx_A__B__Option',  # case
+                     'DIRECT_URL__', '__DIRECT_URL', 'DIRECT_URL____', 'VALUE__', '__HOST_PORT', 'PATH__',
+                     'EMQX_A____B__OPTION', 'EMQX_A______B__X',
+                     'emqx_a____b__x__',  # repeated and trailing "__", and both
+                     'db__', 'Db__'):  # DB__ matches DB_* as typed; DB is another name
+            with self.subTest(name=name):
+                message = self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken)
+                self.assertIn('是同一個設定', message)
+        # Legitimate names still pass: deeper or sibling paths, other words, and "___" (HOCON reads "_b", not "b").
+        names = ['EMQX_A__C__OPTION', 'EMQX_A__BX', 'EMQX_MQTT__MAX_PACKET_SIZE',
+                 'EMQX_A___B__X', 'DIRECT_URL_TIMEOUT', 'DB', 'HOST_PORTS', 'VALUE_2', 'HTTPS_PROXY',
+                 'http_proxy', 'FOO', 'foo']
+        self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in names], **taken)], names)
+        # Without hocon_prefix the engine does not know where an app's prefix ends: EMQX___X (an empty part right after
+        # EMQX_), the parent EMQX_A and the root EMQX_A__B need it (see below).
+        for name in ('EMQX___A__B__OPTION', 'EMQX_A', 'EMQX_A__B'):
+            with self.subTest(name=name):
+                self.assertEqual(check(field, [{'name': name, 'value': 'a'}], **taken), [{'name': name, 'value': 'a'}])
+
+    def test_env_lists_with_a_hocon_prefix_compare_config_paths(self):
+        field = engine.validate_manifest(emqx_manifest(hocon_prefix='EMQX_'))['fields'][2]
+        taken = {'reserved': frozenset({'EMQX_LOG__CONSOLE__LEVEL', 'WOOW_EMQX_NGROK'}),
+                 'outside': frozenset({'EMQX_LOG__CONSOLE__LEVEL', 'WOOW_EMQX_BIND',
+                                       'EMQX_RETAINER__MAX_PAYLOAD_SIZE'})}
+        same, path = '是同一個設定', '上層或下層'
+        cases = {
+            # the prefix variants: empty parts right after EMQX_ are dropped too
+            'EMQX___LISTENERS__TCP__NGROK__OPTION': same, 'EMQX_____DASHBOARD__DEFAULT_USERNAME': same,
+            'emqx___node__cookie': same, 'EMQX___AUTHENTICATION__1__MECHANISM': same, 'Emqx_Log__Console__Level': same,
+            # X__ is the path X: the root of a protected subtree, and a key in another spelling
+            'EMQX_LISTENERS__TCP__NGROK': same, 'EMQX_listeners__tcp__ngrok__': same, 'EMQX_DASHBOARD': same,
+            'EMQX_node': same, 'EMQX_LOG__CONSOLE__LEVEL__': same, 'EMQX_retainer____max_payload_size': same,
+            # parents of protected paths (a HOCON value may be a whole object) and parts of an exact one
+            'EMQX_LISTENERS__TCP': path, 'EMQX_listeners': path, 'EMQX___LISTENERS__WS__DEFAULT__WEBSOCKET': path,
+            'EMQX_LISTENERS__WS__DEFAULT': path, 'EMQX_LOG__CONSOLE': path, 'EMQX_LOG': path, 'EMQX_RETAINER': path,
+            'EMQX_LOG__CONSOLE__LEVEL__X': path,
+        }
+        for name, reason in cases.items():
+            with self.subTest(name=name):
+                self.assertIn(reason, self.refused(field, [{'name': name, 'value': 'a'}], 'env-reserved', **taken))
+        names = ['EMQX_LISTENERS__TCP__DEFAULT__BIND', 'EMQX_LISTENERS__TCP__DEFAULT', 'EMQX_LISTENERS__SSL__DEFAULT',
+                 'EMQX_LISTENERS__WS__DEFAULT__BIND', 'EMQX_LISTENERS__WS__DEFAULT__WEBSOCKET__MQTT_PATH',
+                 'EMQX_LOG__CONSOLE__FORMATTER', 'EMQX_LOG__FILE__DEFAULT__LEVEL', 'EMQX_MQTT__MAX_PACKET_SIZE',
+                 'EMQX_LISTENERS___TCP__NGROK__X', 'EMQX_LISTENERS_TCP', 'EMQX_RETAINER__MAX_RETAINED_MESSAGES',
+                 'EMQX_', 'EMQX___', 'EMQXNODE', 'HTTPS_PROXY', 'NODE', 'woow']
+        self.assertEqual([e['name'] for e in check(field, [{'name': n, 'value': 'a'} for n in names], **taken)], names)
+        # Two entries for one path: HOCON would apply both, the later name winning; one stays. Without a prefix FOO and
+        # foo are two variables, as before.
+        message = self.refused(field, [{'name': 'EMQX_MQTT__MAX_PACKET_SIZE', 'value': '1MB'},
+                                       {'name': 'EMQX_mqtt____max_packet_size__', 'value': '2MB'}], 'env-duplicate')
+        self.assertIn('EMQX_MQTT__MAX_PACKET_SIZE', message)
+        self.assertEqual(len(check(field, [{'name': 'FOO', 'value': 'a'}, {'name': 'foo', 'value': 'b'}])), 2)
+
+    def test_hocon_prefix_is_optional_and_checked(self):
+        plain = engine.validate_manifest(emqx_manifest())['fields'][2]
+        self.assertNotIn('hocon_prefix', plain)
+        self.assertEqual(engine.validate_manifest(emqx_manifest(hocon_prefix='EMQX_'))['fields'][2]['hocon_prefix'],
+                         'EMQX_')
+        self.assertEqual(make_field(type='env_list', apply='runtime', restart=['demo.service'],
+                                    hocon_prefix='MY_APP_')['hocon_prefix'], 'MY_APP_')
+        for bad in ('emqx_', 'EMQX', 'EMQX__', '_EMQX_', 'E', '_', 'MY__APP_', 'EMQX_ ', 'A' * 32 + '_', '', 1, None):
+            with self.subTest(bad=bad), self.assertRaises(engine.Refusal) as caught:
+                engine.validate_manifest(emqx_manifest(hocon_prefix=bad))
+            self.assertEqual(caught.exception.code, 'manifest-invalid')
+            self.assertIn('fields[2].hocon_prefix', str(caught.exception))
+        with self.assertRaises(engine.Refusal) as caught:
+            make_field(hocon_prefix='EMQX_')  # env_list only
+        self.assertIn('不認得的鍵 hocon_prefix', str(caught.exception))
+
+    def test_canonical_names_follow_hocon(self):
+        # The canonical form with prefix EMQX_ groups names exactly as hocon 0.44.0 groups EMQX's env overrides: every
+        # name of up to 7 characters of A, b and _ after EMQX_.
+        by_path, by_form = {}, {}
+        for rest in (''.join(chars) for size in range(8) for chars in itertools.product('Ab_', repeat=size)):
+            name = 'EMQX_' + rest
+            path, form = hocon_path(name), engine.env_canonical(name, 'EMQX_')
+            by_path.setdefault(path, set()).add(form)
+            by_form.setdefault(form, set()).add(path)
+        self.assertGreater(len(by_path), 100)
+        self.assertEqual({path: forms for path, forms in by_path.items() if len(forms) > 1}, {})
+        self.assertEqual({form: paths for form, paths in by_form.items() if len(paths) > 1}, {})
+        self.assertEqual(by_path[False], {'EMQX_'})
+        self.assertEqual(engine.env_parts('EMQX___log____console__', 'EMQX_'), ('EMQX_', ('LOG', 'CONSOLE')))
+        self.assertEqual(engine.env_parts('EMQX_A___B', 'EMQX_'), ('EMQX_', ('A', '_B')))  # "___" is "__" + "_b"
+        self.assertEqual(engine.env_parts('emqx_a', 'EMQX_'), ('EMQX_', ('A',)))  # stricter than EMQX, never looser
+        self.assertEqual(engine.env_parts('EMQXA', 'EMQX_'), ('', ('EMQXA',)))
+        self.assertEqual(engine.env_canonical('__db____Host__'), 'DB__HOST')
 
     def test_decode_reports_values_it_would_refuse(self):
         manifest = engine.validate_manifest(copy.deepcopy(N8N))
@@ -884,6 +1028,10 @@ class Commands(unittest.TestCase):
             ({'set': {'env_vars': [{'name': 'HOST_PORT', 'value': '1'}]}}, 'env-reserved'),
             ({'set': {'env_vars': [{'name': 'N8N_HOST', 'value': 'x'}]}}, 'env-reserved'),
             ({'set': {'env_vars': [{'name': 'N8N_SMTP_PASS', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'host_port', 'value': '1'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'N8N_HOST__', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'n8n_smtp_pass', 'value': 'x'}]}}, 'env-reserved'),
+            ({'set': {'env_vars': [{'name': 'N8N-HOST', 'value': 'x'}]}}, 'env-name'),
         ]
         before = self.p.env_file.read_bytes()
         for request, expected in cases:
@@ -1313,6 +1461,140 @@ class PiAgentPackage(unittest.TestCase):
         after = [c['argv'] for c in self.p.calls('systemctl') if {'restart', 'try-restart', 'start'} & set(c['argv'])]
         self.assertEqual(after, restarts)  # no new restart or start
         self.assertEqual(self.p.status()['state'], 'succeeded')
+
+
+class EmqxPackage(unittest.TestCase):
+    """An env list that opts in to HOCON paths (hocon_prefix), applied through the stub like the Cockpit helper."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.p = Package(self.temp.name, emqx_manifest(hocon_prefix='EMQX_'), EMQX_ENV)
+        self.p.set_shim(loaded=['emqx.service'])
+
+    def test_other_spellings_and_parents_of_protected_paths_change_nothing(self):
+        before = self.p.env_file.read_bytes()
+        for name in ('EMQX_listeners__tcp__ngrok__option', 'EMQX___LISTENERS__TCP__NGROK__OPTION',
+                     'EMQX_LISTENERS____TCP__NGROK__OPTION', 'EMQX_LISTENERS__TCP__NGROK', 'EMQX_LISTENERS__TCP',
+                     'EMQX_LISTENERS', 'EMQX_log__console__level', 'EMQX_LOG__CONSOLE', 'EMQX_Node__Cookie',
+                     'woow_emqx_bind'):
+            with self.subTest(name=name):
+                code, data = self.p.run('apply', stdin={'set': {'env_vars': [{'name': name, 'value': 'false'}]}})
+                self.assertEqual((code, data['code'], data['field']), (1, 'env-reserved', 'env_vars'))
+                self.assertIn(name, data['error'])
+        self.assertEqual(self.p.env_file.read_bytes(), before)
+        self.assertEqual(self.p.calls('systemd-run'), [])
+        entries = [{'name': 'EMQX_MQTT__MAX_PACKET_SIZE', 'value': '2MB'},
+                   {'name': 'EMQX_LISTENERS__TCP__DEFAULT__BIND', 'value': '0.0.0.0:1883'},
+                   {'name': 'EMQX_LOG__CONSOLE__FORMATTER', 'value': 'json'}]
+        code, data = self.p.run('apply', stdin={'set': {'env_vars': entries}})
+        self.assertEqual((code, data['changes'], data['restart']), (0, ['env_vars'], ['emqx.service']), data)
+        code, data = self.p.run('get')
+        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.5', entries))
+        self.assertTrue(self.p.env_file.read_text(encoding='utf-8').startswith(EMQX_ENV))
+
+
+# Engine 2.0.4 as the reviewed commit of Woow_cockpit PR #34 holds it; its hash must be the one VERSIONS registers.
+ENGINE_204 = ('5ecf10e7f8bd1a24b9af36b0caa3783f6041b8df', '2.0.4')
+# Names a custom env list is for; none of them may change from engine 2.0.4 to 2.0.5 for a 2.0.4 manifest.
+LEGITIMATE = ('HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'LANG', 'N8N_DEFAULT_LOCALE', 'OPENAI_BASE_URL',
+              'NODE_FUNCTION_ALLOW_BUILTIN', 'EMQX_MQTT__MAX_PACKET_SIZE', 'EMQX_LISTENERS__TCP__DEFAULT__BIND',
+              'EMQX_LISTENERS__WS__DEFAULT__WEBSOCKET__MQTT_PATH', 'EMQX_LOG__FILE__DEFAULT__LEVEL', 'PI_EXTRA', 'DB',
+              'HOST', 'WOOW', 'FOO', 'foo', '_X')
+
+
+def registered_hash(version):
+    for line in (SOURCE / 'VERSIONS').read_text(encoding='utf-8').splitlines():
+        words = line.split()
+        if words and not line.startswith('#') and words[0] == version:
+            return words[1]
+    return None
+
+
+def spellings(name):
+    """The name and other spellings of it: case, repeated, leading and trailing "__", an empty part after the 1st _."""
+    title = '_'.join(part.capitalize() for part in name.split('_'))
+    return (name, name.lower(), name.upper(), title, name + '__', '__' + name, name.replace('__', '____'),
+            name.replace('_', '___', 1), name.lower() + '__', '__' + title.replace('__', '______'))
+
+
+class Engine204Manifests(unittest.TestCase):
+    """A manifest written for engine 2.0.4 validates to the same manifest, and its custom env list refuses what 2.0.4
+    refused, with the same code and message; the only new refusals are other spellings of names 2.0.4 refused."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not (REPO / '.git').exists():
+            raise unittest.SkipTest('not a git checkout: engine 2.0.4 is read from the history')
+        commit, version = ENGINE_204
+        data = subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:app-settings/woow_app_settings.py'],
+                              capture_output=True, check=True).stdout
+        assert hashlib.sha256(data).hexdigest() == registered_hash(version), 'not the registered engine 2.0.4'
+        cls.temp = tempfile.TemporaryDirectory()
+        path = Path(cls.temp.name) / 'woow_app_settings_204.py'
+        path.write_bytes(data)
+        spec = importlib.util.spec_from_file_location('woow_app_settings_204', path)
+        cls.old = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.old)
+        assert cls.old.ENGINE_VERSION == version
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    CASES = (('n8n', N8N, N8N_ENV), ('pi-agent', PI, ''), ('emqx', emqx_manifest(), EMQX_ENV))
+
+    def test_manifests_validate_the_same(self):
+        for app, manifest, _ in self.CASES:
+            with self.subTest(app=app):
+                self.assertEqual(engine.validate_manifest(copy.deepcopy(manifest)),
+                                 self.old.validate_manifest(copy.deepcopy(manifest)))
+        with self.assertRaises(self.old.Refusal) as caught:  # a manifest that opts in needs engine 2.0.5 or later
+            self.old.validate_manifest(emqx_manifest(hocon_prefix='EMQX_'))
+        self.assertEqual(caught.exception.code, 'manifest-invalid')
+
+    @staticmethod
+    def outcome(module, manifest, field, outside, entries):
+        try:
+            module.normalize(field, entries, reserved=manifest['reserved'], outside=outside)
+        except module.Refusal as refusal:
+            return refusal.code, str(refusal)
+        return None
+
+    def test_env_lists_refuse_what_2_0_4_refused_and_other_spellings_of_it(self):
+        for app, raw, env_text in self.CASES:
+            manifest = engine.validate_manifest(copy.deepcopy(raw))
+            field = next(f for f in manifest['fields'] if f['type'] == 'env_list')
+            outside = frozenset(m.group(1) for m in map(engine.ENV_LINE.fullmatch, env_text.splitlines()) if m)
+            bases = set(manifest['reserved'] | outside) | set(LEGITIMATE)
+            for pattern in tuple(field['deny']) + engine.ENGINE_DENY:
+                bases.update(pattern.replace('?', 'Q').replace('*', fill) for fill in ('', 'X', 'A__B'))
+            names = {name for base in bases for name in spellings(base) if engine.ENV_KEY.fullmatch(name)}
+
+            def old(name):
+                return self.outcome(self.old, manifest, field, outside, [{'name': name, 'value': 'a'}])
+
+            def new(name):
+                return self.outcome(engine, manifest, field, outside, [{'name': name, 'value': 'a'}])
+
+            added = set()
+            for name in sorted(names):
+                before, after = old(name), new(name)
+                with self.subTest(app=app, name=name):
+                    if before is not None:
+                        self.assertEqual(after, before)
+                    elif after is not None:
+                        added.add(name)
+                        self.assertEqual(after[0], 'env-reserved')
+                        self.assertIn('是同一個設定', after[1])
+                        spelled = [old(other) for other in (name.upper(), engine.env_canonical(name)) if other]
+                        self.assertTrue(any(o and o[0] == 'env-reserved' for o in spelled), (name, spelled))
+            for name in LEGITIMATE:
+                with self.subTest(app=app, legitimate=name):
+                    self.assertEqual(new(name), old(name))
+            self.assertGreater(len(added), 10, app)
+            pair = [{'name': 'FOO', 'value': 'a'}, {'name': 'foo', 'value': 'b'}]
+            self.assertIsNone(self.outcome(engine, manifest, field, outside, pair))  # still two variables
 
 
 class EngineIdentity(unittest.TestCase):

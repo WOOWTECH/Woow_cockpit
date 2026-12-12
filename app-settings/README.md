@@ -107,7 +107,8 @@ Cockpit 端（helper 的應用清單、通用表單頁）是另一個工作項�
 | `placeholder` | 輸入框的提示文字。 |
 | `true_value`、`false_value` | `boolean` 寫進 env 檔的文字（預設 `true`／`false`）。 |
 | `schemes` | `url` 允許的 `http`／`https`。 |
-| `deny`、`max_items` | `env_list` 不可設定的變數名稱樣式（fnmatch）與筆數上限。 |
+| `deny`、`max_items` | `env_list` 不可設定的變數名稱樣式（fnmatch）與筆數上限。引擎 2.0.5 起也拒絕同一個名稱的其他寫法（大小寫、連續底線，見「自訂環境變數名稱的比對」）。 |
+| `hocon_prefix` | `env_list`（選用，引擎 2.0.5 起）：應用把哪個前綴開頭的環境變數讀成 HOCON 設定路徑，例如 EMQX 的 `EMQX_`。有填時以設定路徑比對（見「自訂環境變數名稱的比對」）；沒填時與 2.0.4 的清單相容。大寫英數、單一底線分隔、以 `_` 結尾，最多 32 字。 |
 | `companions` | 同時寫入的另一個鍵：值不是空的時寫 `if_set`，空的時寫 `if_empty`（`null`＝移除該鍵）。例：n8n 有 SMTP 主機才設 `N8N_EMAIL_MODE=smtp`。 |
 
 維護動作（`actions[]`）：`id`、`label`、`description`、`confirm`（要求 `{"confirm": true}`）、`argv`（套件內腳本，`.sh` 用 bash、`.py` 用 `python3 -I`）、`restart`（腳本成功後 `try-restart`，只重新啟動正在執行的）、`timeout`（秒，預設 600）、`available_when`（`{"env": 鍵, "in": [值…], "default": 鍵不存在時的值, "note": 不能用時的說明}`）、`group`。
@@ -135,7 +136,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### get
 
 ```json
-{"ok": true, "schema": 2, "engine": "2.0.4", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
+{"ok": true, "schema": 2, "engine": "2.0.5", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
  "installed": true,
  "fields": [{"key": "smtp_password", "label": "SMTP 密碼", "description": "…", "type": "password", "group": "app",
              "apply": "runtime", "required": false, "readonly": false, "maxlength": 1024, "clearable": true,
@@ -186,7 +187,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 | `unknown-field` ／ `unknown-action` | 沒有這個設定項目／維護動作 |
 | `type`、`required`、`too-long`、`too-short`、`out-of-range`、`not-an-integer`、`not-an-option`、`pattern`、`url-invalid`、`email-invalid` | 值不符合規則（`field` 指出項目） |
 | `unsafe-chars` ／ `control-chars` | 會破壞 env 檔或服務單元的字元 |
-| `env-name`、`env-duplicate`、`env-reserved`、`env-too-many` | 自訂環境變數的名稱不合法、重複、由套件管理、太多筆 |
+| `env-name`、`env-duplicate`、`env-reserved`、`env-too-many` | 自訂環境變數的名稱不合法（systemd 的 `EnvironmentFile=` 不接受的名稱）、重複、由套件管理（含同一個名稱的其他寫法）、太多筆 |
 | `not-clearable`、`first-only`、`confirm-required` | 不能清除、只在第一次安裝時使用、需要再次確認（重新套用時也會再問） |
 | `partial` | 已保存一部分後才失敗：訊息說明哪些已保存、哪些沒有 |
 | `no-change` | 沒有變更／沒有可重新套用的作業 |
@@ -206,7 +207,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 - 引擎只以應用擁有者身分執行；root 的 helper 不讀寫擁有者家目錄裡的檔案，也不執行套件程式。
 - 秘密只從 stdin 進來：不出現在命令列參數、環境變數、狀態檔、紀錄或 `get` 的輸出。podman secret 的值經由 `podman secret create … -` 的 stdin；引擎從不讀回 secret 的值，也從不刪除 secret（清除＝換成佔位值）。應用支援時優先用 podman secret＋`_FILE`／掛載檔案，env 檔（0600）只給不支援的應用。
 - env 檔維持 0600，以「暫存檔 → fsync → rename」原子性改寫；保留註解、不認得的行與順序，只改設定到的鍵（重複的鍵只留第一個位置，與 quadlet-lib 的 `ql_env_set` 相同）；拒絕符號連結、不屬於這個帳號的檔案，以及讀取後被別的程式改過的檔案。
-- `env_list` 只寫在檔尾的受管理區塊（`# BEGIN woow-app-settings <key>` … `# END woow-app-settings <key>`），不能設定其他項目、companions、`deny`、`PATH`／`HOME`／`LD_*`，也不能設定區塊外已經有的鍵。
+- `env_list` 只寫在檔尾的受管理區塊（`# BEGIN woow-app-settings <key>` … `# END woow-app-settings <key>`），不能設定其他項目、companions、`deny`、`PATH`／`HOME`／`LD_*`，也不能設定區塊外已經有的鍵；大小寫或連續底線不同的寫法也算同一個名稱（引擎 2.0.5）。名稱只能是 systemd `EnvironmentFile=` 接受的名稱。
 - 只對清單宣告、主機上已載入且正在執行的服務做 `try-restart`；從不 `start`（停止的應用維持停止），也從不動工作階段、Podman 或引擎自己的服務。
 - 腳本以固定參數執行（`.sh` 用 bash），不經過 shell 字串，工作目錄是套件目錄；逾時會結束整個行程群組。
 - 文件只讀套件內的一般檔案（不跟隨符號連結），最多 256 KiB；頁面必須以純文字（textContent）呈現，不能當 HTML。
@@ -215,7 +216,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 
 ## 測試
 
-本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；數字上限、podman 失敗與 secret 不存在的區別、寫入前的完整檢查與部分保存、重新套用時再確認；`VERSIONS` 必須登記目前引擎的 SHA-256。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
+本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；數字上限、podman 失敗與 secret 不存在的區別、寫入前的完整檢查與部分保存、重新套用時再確認；`VERSIONS` 必須登記目前引擎的 SHA-256；自訂環境變數名稱的正規化（大小寫、重複與結尾底線、前綴、HOCON 路徑的上層與下層），以及以 git 歷史裡的引擎 2.0.4 對照：2.0.4 的清單驗證結果相同、2.0.4 拒絕的名稱照舊拒絕（同樣的錯誤碼與訊息），新增的拒絕都只是這些名稱的其他寫法。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
 
 套件端：釘住引擎 SHA-256、全新家目錄的 `get`，以及（有實機時）改一個 runtime 項目後確認 env 檔內容與權限、只有宣告且正在執行的服務重新啟動、停止中的應用沒有被啟動、應用確實套用新值。
 
@@ -226,3 +227,32 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### systemd 狀態確認（引擎 2.0.4）
 
 設定鎖內以 `systemctl --user show` 檢查背景服務的載入與執行狀態。服務不存在或確定已停止才允許繼續；執行中與啟停轉換中的服務回 `busy`。無法連線、逾時或狀態無法辨識時回 `systemd-unavailable`，在寫入 env、secret 或作業檔之前停止。狀態讀取失敗時不把執行中的作業推定為中斷。
+
+### 自訂環境變數名稱的比對（引擎 2.0.5）
+
+2.0.4 拿名稱「輸入的樣子」比對 `deny`、其他項目與 companions 的鍵、區塊外已有的鍵。有些應用讀名稱的方式比較寬：例如 EMQX 把 `EMQX_` 開頭的名稱當成 HOCON 設定路徑（hocon 0.44.0：前綴之後轉成小寫、以 `__` 分段、丟掉空的段落），大小寫不同或 `__` 數量不同的寫法對它是同一個設定。2.0.5 讓這些寫法也算同一個名稱。
+
+2.0.5 在 2.0.4 的比對之外，再比對**正規形式**（`env_canonical`）：轉成大寫，以 `__` 分段並丟掉空的段落，再以 `__` 接回；`deny` 的樣式也轉成同樣的形式。比對只會多拒絕，不會少拒絕。以 `deny` 有 `EMQX_A__B__*` 與 `DIRECT_URL` 為例：
+
+| 名稱 | 正規形式 | 2.0.4 | 2.0.5 |
+| --- | --- | --- | --- |
+| `EMQX_A__B__C` | `EMQX_A__B__C` | 拒絕 | 拒絕（訊息不變） |
+| `emqx_a__b__c`、`EMQX_A__B__c` | `EMQX_A__B__C` | 接受 | 拒絕 |
+| `EMQX_A____B__C` | `EMQX_A__B__C` | 接受 | 拒絕 |
+| `direct_url`、`DIRECT_URL__`、`__DIRECT_URL` | `DIRECT_URL` | 接受 | 拒絕 |
+| `EMQX_A___B__C`（三個底線） | 不變：HOCON 讀成 `a._b.c`，是另一個路徑 | 接受 | 接受 |
+| `EMQX_A__C`、`HTTPS_PROXY`、`http_proxy` | 沒有對應的保護名稱 | 接受 | 接受 |
+
+拒絕的錯誤碼仍是 `env-reserved`；2.0.4 已拒絕的名稱訊息不變，新拒絕的訊息說明「是同一個設定」。同一份清單裡 `FOO` 與 `foo` 仍是兩個變數（多數應用分大小寫）。
+
+**`hocon_prefix`（選用）**：不知道應用的前綴到哪裡為止時，有三種情況比對不到，清單要填 `"hocon_prefix": "EMQX_"`（填應用的前綴）：
+
+- 前綴後面緊接的空段落：`EMQX___A__B__C` 與 `EMQX_A__B__C` 是同一個路徑 `a.b.c`。
+- `X` 和 `X__` 是同一個路徑：`deny` 有 `EMQX_A__B__*` 時，`EMQX_A__B` 本身也拒絕。
+- HOCON 的值可以是整個物件，所以受保護路徑的上層也拒絕：`deny` 有 `EMQX_A__B__*` 時拒絕 `EMQX_A`（取樣式第一個萬用字元之前的段落）。其他項目的鍵、區塊外的鍵與沒有萬用字元的樣式，上層與下層都拒絕：有 `EMQX_LOG__CONSOLE__LEVEL` 時，`EMQX_LOG__CONSOLE`、`EMQX_LOG` 不能設定，`EMQX_LOG__CONSOLE__FORMATTER` 可以。
+
+有 `hocon_prefix` 時，同一份清單裡同一個路徑的兩種寫法（例如 `EMQX_MQTT__MAX_PACKET_SIZE` 與 `EMQX_mqtt____max_packet_size`）回 `env-duplicate`。前綴的大小寫一律忽略（EMQX 本身只認大寫的 `EMQX_`，所以這只會多拒絕）。
+
+引擎不知道應用自己的別名，例如 HOCON 結構裡的欄位別名，或應用啟動腳本另外讀的舊名稱；這些要由套件在 `deny` 明確列出（2.0.5 起，列出的名稱也會比對其他寫法）。
+
+**相容性**：2.0.4 的 `config/settings.json` 不用改就能用 2.0.5，驗證結果相同；差別只在上表的新拒絕。已存好的清單若含有新拒絕的名稱，`get` 照常顯示，下次儲存這份清單時回 `env-reserved` 並指出名稱，刪掉那一筆即可。用了 `hocon_prefix` 的清單需要 2.0.5 以上：較舊的引擎以 `manifest-invalid` 拒絕整份清單（設定頁不能用，不會略過這個鍵），所以引擎檔、`VERSIONS` 的雜湊與清單要在同一個套件提交裡一起更新。Cockpit helper 對 2.0.5 的處理與 2.0.4 相同（指定作業的重新套用，見 `services/service-manager.py` 的 `BOUND_REPLAY_ENGINES`）。
