@@ -54,7 +54,7 @@ window.woowPackageSettings = (() => {
   const line = (text, max = 200) => window.woowStacks.oneLine(text, max);
   const target = app => `\n\n對象：${who(app)}`;
   // The helper stopped an apply or action at its deadline, or the page stopped waiting: what happened is not known.
-  const UNCONFIRMED = '結果未確認：頁面等了太久沒有收到回覆，套用可能已經完成、還在進行或已被中止。請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存。';
+  const UNCONFIRMED = '結果未確認：頁面沒有收到可靠的回覆，操作可能已經完成、還在進行或已被中止。請按「重新讀取設定」查看目前的值與上次作業的狀態，確認前不要重複執行。';
   const states = new Map();
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
@@ -115,14 +115,26 @@ window.woowPackageSettings = (() => {
     const s = stateOf(app);
     if (s.loading) return s.loading;
     if ((s.data || s.error) && !force) return Promise.resolve(s);
+    const readSeq = s.readSeq = (s.readSeq || 0) + 1;
     s.loading = run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get).then(data => {
+      if (readSeq !== s.readSeq) return;
       if (!data.ok) throw Error(data.message || '無法讀取設定。');
       s.data = data;
-      s.error = '';
+      s.error = ''; s.readFailed = false;
     }).catch(e => {
-      if (s.data) s.notice = '無法重新讀取設定：' + e.message; else s.error = e.message;
-    }).then(() => { s.loading = null; return s; });
+      if (readSeq !== s.readSeq) return;
+      s.readFailed = true;
+      if (s.data) s.notice = (s.notice.includes('結果未確認') ? s.notice.split(' 無法重新讀取設定：')[0] + ' ' : '') + '無法重新讀取設定：' + e.message; else s.error = e.message;
+    }).then(() => { s.loading = null; if (running(s) && s.section?.isConnected && !s.timer) schedule(app); return s; });
     return s.loading;
+  }
+
+  // A post-operation check must start after any read that was already in flight.
+  async function verifyAfterOperation(app) {
+    const s = stateOf(app);
+    s.verifying = true;
+    try { if (s.loading) await s.loading; await load(app, true); }
+    finally { s.verifying = false; }
   }
 
   function peek(app) { return supports(app) ? stateOf(app) : null; }
@@ -131,7 +143,7 @@ window.woowPackageSettings = (() => {
   function forget(app) {
     if (!supports(app)) return;
     const s = stateOf(app);
-    if (s.loading || s.applying || running(s)) return;
+    if (s.loading || s.applying || running(s) || s.unconfirmed || s.readFailed) return;
     Object.assign(s, { data: null, error: '', draft: {}, clear: new Set(), notice: '', invalid: '', fieldError: '', focus: '',
       docs: {}, advancedOpen: false });
   }
@@ -255,7 +267,8 @@ window.woowPackageSettings = (() => {
     s.timer = setTimeout(async () => {
       s.timer = 0;
       if (!s.section?.isConnected) return;
-      try { const data = await run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get); if (data.ok) s.data = data; } catch { /* the app may be restarting: ask again */ }
+      const readSeq = s.readSeq = (s.readSeq || 0) + 1;
+      try { const data = await run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get); if (readSeq === s.readSeq && data.ok) s.data = data; } catch { /* the app may be restarting: ask again */ }
       if (running(s)) { paint(app); schedule(app); return; }
       s.applying = false; s.pollStarted = 0;
       if (s.data?.apply?.state === 'succeeded') { s.draft = {}; s.clear = new Set(); }
@@ -289,7 +302,7 @@ window.woowPackageSettings = (() => {
 
   async function submit(app, request, question, args) {
     const s = stateOf(app);
-    if (!window.confirm(question)) return;
+    if (s.unconfirmed || s.loading || s.readFailed || !window.confirm(question)) return;
     s.applying = true; s.notice = ''; s.invalid = ''; s.fieldError = ''; paint(app);
     try {
       const result = await run(args || ['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), args ? TIMEOUT.action : TIMEOUT.apply);
@@ -299,18 +312,18 @@ window.woowPackageSettings = (() => {
         // partial: part of it was stored and recorded for 重新套用; confirm-required: the questions may have changed;
         // stale-run: the run shown is no longer the last one; unconfirmed: the helper stopped the call at its deadline.
         if (['unconfirmed', 'stale-run'].includes(result.code)) s.notice = `${who(app)}：${result.message}`;
-        if (['partial', 'confirm-required', 'stale-run', 'unconfirmed'].includes(result.code)) await load(app, true);
+        if (result.code === 'unconfirmed') s.unconfirmed = true;
+        if (result.code === 'unconfirmed') await verifyAfterOperation(app);
+        else if (['partial', 'confirm-required', 'stale-run'].includes(result.code)) await load(app, true);
         paint(app); return;
       }
       const action = args ? args[3] : result.action;  // {} runs the last failed apply or action again
       await started(app, result, action ? { state: 'queued', kind: 'action', action, changes: [] }
         : { state: 'queued', kind: 'settings', changes: result.changes || [] });
     } catch (e) {
-      s.applying = false;
-      if (e.unconfirmed) {
-        s.notice = `${who(app)}：${UNCONFIRMED}`;
-        await load(app, true);
-      } else s.notice = `${who(app)}${args ? '的維護動作沒有執行：' : '的設定沒有套用：'}${e.message}`;
+      s.applying = false; s.unconfirmed = true;
+      s.notice = `${who(app)}：${UNCONFIRMED}`;
+      await verifyAfterOperation(app);
       paint(app);
     }
   }
@@ -326,7 +339,7 @@ window.woowPackageSettings = (() => {
 
   function save(app) {
     const s = stateOf(app);
-    if (!s.data || s.applying || running(s)) return;
+    if (!s.data || s.applying || running(s) || s.unconfirmed || s.loading || s.readFailed) return;
     s.notice = ''; s.invalid = ''; s.fieldError = '';
     const request = collect(s);
     if (request.error) { refuse(s, ...request.error); paint(app); return; }
@@ -542,11 +555,15 @@ window.woowPackageSettings = (() => {
           .filter(f => f?.confirm_change).map(f => `・${line(f.label || f.key, 80)}：${line(f.confirm_change, 500)}`);
       const question = (isAction ? `確定要對${who(app)}再執行一次${what}？` : `確定要重新套用${who(app)}上次沒有完成的${what}？`)
         + (questions.length ? `\n\n請再次確認：\n${questions.join('\n')}` : '') + target(app);
-      const shownRun = typeof a.id === 'string' && a.id ? { id: a.id } : {};
-      const again = button(isAction ? '再執行一次' : '重新套用', 'action',
-        () => submit(app, questions.length ? { confirm: true, ...shownRun } : shownRun, question));
-      again.disabled = busy;
+      const validId = typeof a.id === 'string' && a.id.length <= 64 && /^[A-Za-z0-9]/.test(a.id)
+        && !/[^A-Za-z0-9._:-]/.test(a.id);
+      const again = button(isAction ? '再執行一次' : '重新套用', 'action', () => {
+        if (!validId) return;
+        submit(app, questions.length ? { confirm: true, id: a.id } : { id: a.id }, question);
+      });
+      again.disabled = busy || !validId;
       box.append(again);
+      if (!validId) box.append(el('p', '無法確認上次作業的識別碼，不能安全重新執行。請重新讀取設定；若仍無法確認，請檢查日誌並聯絡管理員。', 'notice-inline'));
     }
     return box;
   }
@@ -566,7 +583,7 @@ window.woowPackageSettings = (() => {
       section.append(el('p', '這台的應用套件使用較舊的設定格式，這個頁面無法顯示；請先更新應用套件並執行一次安裝或升級。', 'bad'));
       return;
     }
-    const busy = s.applying || running(s);
+    const busy = s.applying || running(s) || s.unconfirmed || Boolean(s.loading) || s.readFailed;
     const fields = fieldsOf(s), actions = (Array.isArray(s.data.actions) ? s.data.actions : []).filter(a => a && typeof a.id === 'string');
     // Progress and failures first: a failed apply explains itself above the form, next to 重新套用.
     section.append(applyStatus(app, s, busy));
@@ -588,15 +605,20 @@ window.woowPackageSettings = (() => {
       form.append(more);
     }
     if (!fields.length) form.append(el('p', '這個套件沒有可在這裡調整的設定項目。', 'muted'));
-    const save_ = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app));
+    const save_ = button((s.applying || running(s)) ? '套用中…' : '儲存並套用', 'action primary', () => save(app));
     save_.disabled = busy || !fields.some(f => !locked(s, f));
     const notice = el('p', s.notice, 'notice-line');
     notice.setAttribute('role', 'alert');
     form.append(save_, notice);
+    if (s.unconfirmed) {
+      const ack = button('已檢查目前狀態', 'link', () => { s.unconfirmed = false; s.notice = ''; paint(app); });
+      ack.disabled = s.readFailed || s.verifying || Boolean(s.loading) || s.applying || running(s);
+      form.append(ack);
+    }
     section.append(form);
     if (actions.length) section.append(actionsBlock(app, s, actions, busy));
-    const reload = button('重新讀取設定', 'link', () => { s.notice = ''; s.invalid = ''; s.fieldError = ''; load(app, true).then(() => paint(app)); });
-    reload.disabled = Boolean(s.loading) || busy;
+    const reload = button('重新讀取設定', 'link', () => { s.invalid = ''; s.fieldError = ''; const pending = load(app, true); paint(app); pending.then(() => { if (!s.readFailed && !s.unconfirmed) s.notice = ''; paint(app); }); });
+    reload.disabled = Boolean(s.loading) || s.applying || running(s);
     section.append(reload);
     if (s.focus) {  // once, after a refusal: the field to fix, in view
       const target = focusable(document.getElementById(`setting-${s.focus}`));

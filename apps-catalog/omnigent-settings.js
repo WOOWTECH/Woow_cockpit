@@ -53,7 +53,7 @@ window.woowAppSettings = (() => {
   const target = app => `\n\n對象：${who(app)}`;
   // Longer than the helper can take (app-settings.js TIMEOUT): a free place (10 s), the call's deadline (get and
   // show-password 120 s, apply 90 s; protocol 1 makes no fresh get), stopping it (at most 35 s) and the audit line.
-  const TIMEOUT = { get: 190000, apply: 160000 };
+  const TIMEOUT = { get: 190000, apply: 300000 };
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
   function button(text, cls, fn) { const b = el('button', text, cls); b.type = 'button'; b.addEventListener('click', fn); return b; }
@@ -91,13 +91,20 @@ window.woowAppSettings = (() => {
   const get = app => run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get);
 
   async function load(app, ctx) {
-    const s = stateOf(app);
+    const s = stateOf(app), readSeq = s.readSeq = (s.readSeq || 0) + 1;
+    const loadSeq = s.loadSeq = (s.loadSeq || 0) + 1;
+    const obsolete = () => {
+      if (readSeq === s.readSeq) return false;
+      if (loadSeq === s.loadSeq) { s.loading = false; paint(app, ctx); }
+      return true;
+    };
     s.loading = true; s.error = ''; paint(app, ctx);
     try {
       const data = await get(app);
+      if (obsolete()) return;
       if (!data.ok) throw Error(REFUSALS[data.code] || data.message || '無法讀取設定。');
-      s.data = data;
-    } catch (e) { if (s.data) s.notice = '無法重新讀取設定：' + e.message; else s.error = e.message; }
+      s.data = data; s.readFailed = false;
+    } catch (e) { if (obsolete()) return; s.readFailed = true; if (s.data) s.notice = (s.notice.includes('結果未確認') ? s.notice.split(' 無法重新讀取設定：')[0] + ' ' : '') + '無法重新讀取設定：' + e.message; else s.error = e.message; }
     s.loading = false;
     if (running(s)) schedule(app, ctx); else s.applying = false;
     paint(app, ctx);
@@ -112,8 +119,10 @@ window.woowAppSettings = (() => {
     s.timer = setTimeout(async () => {
       s.timer = 0;
       if (!s.section?.isConnected) return;
-      if (Date.now() > s.pollUntil) { s.applying = false; s.pollUntil = 0; s.notice = '套用超過 30 分鐘仍未結束，請到「日誌」查看。'; paint(app, ctx); return; }
-      try { const data = await get(app); if (data.ok) s.data = data; } catch { /* the server may be restarting: ask again */ }
+      if (s.loading) { schedule(app, ctx); return; }
+      if (Date.now() > s.pollUntil) { s.applying = false; s.pollUntil = 0; s.notice = (s.unconfirmed ? s.notice + ' ' : '') + '套用超過 30 分鐘仍未結束，請到「日誌」查看。'; paint(app, ctx); return; }
+      const readSeq = s.readSeq = (s.readSeq || 0) + 1;
+      try { const data = await get(app); if (readSeq === s.readSeq && data.ok) s.data = data; } catch { /* the server may be restarting: ask again */ }
       if (running(s)) { paint(app, ctx); schedule(app, ctx); return; }
       s.applying = false; s.pollUntil = 0;
       if (s.data?.apply?.state === 'succeeded') s.draft = {};
@@ -146,15 +155,18 @@ window.woowAppSettings = (() => {
     return `確定要套用${who(app)}的設定？\n\n${lines.join('\n')}\n\n套用會在背景執行安裝程式${restart ? '，並重新啟動 Omnigent 伺服器（約一分鐘無法使用）' : '，不需要重新啟動服務'}。${target(app)}`;
   }
 
-  async function start(app, ctx, request, question) {
+  async function start(app, ctx, request, question, bound = false) {
     const s = stateOf(app);
-    if (!window.confirm(question)) return;
+    if (s.unconfirmed || s.loading || s.readFailed || !window.confirm(question)) return;
     s.applying = true; s.revealed = ''; s.notice = ''; s.invalid = ''; paint(app, ctx);
     try {
-      const result = await run(['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), TIMEOUT.apply);
+      const result = await run([bound ? 'app-settings-omnigent-action' : 'app-settings-apply', app.scope, app.main.id], JSON.stringify(request), TIMEOUT.apply);
       if (!result.ok) {
         s.applying = false; s.invalid = result.field || ''; s.notice = REFUSALS[result.code] || result.message || '設定沒有套用。';
-        if (result.code === 'unconfirmed') { s.notice = `${who(app)}：${s.notice}`; await load(app, ctx); return; }  // stopped at its deadline
+        if (['unconfirmed', 'stale-run', 'stale-admin', 'action-unsupported'].includes(result.code)) {
+          if (result.code === 'unconfirmed') s.unconfirmed = true;
+          s.notice = `${who(app)}：${s.notice}`; await load(app, ctx); return;
+        }
         paint(app, ctx); return;
       }
       delete s.draft.admin_password;
@@ -162,15 +174,15 @@ window.woowAppSettings = (() => {
       paint(app, ctx);
       schedule(app, ctx);
     } catch (e) {
-      s.applying = false;
-      if (e.unconfirmed) { s.notice = `${who(app)}：結果未確認：頁面等了太久沒有收到回覆，套用可能已經完成、還在進行或已被中止；已重新讀取設定，請確認目前的值與上次套用的狀態。`; await load(app, ctx); return; }
-      s.notice = `${who(app)}的設定沒有套用：${e.message}`; paint(app, ctx);
+      s.applying = false; s.unconfirmed = true;
+      s.notice = `${who(app)}：結果未確認：頁面沒有收到可靠的回覆，套用可能已經完成、還在進行或已被中止；請確認目前的值與上次套用的狀態。`;
+      await load(app, ctx);
     }
   }
 
   function save(app, ctx) {
     const s = stateOf(app);
-    if (!s.data || s.applying) return;
+    if (!s.data || s.applying || s.unconfirmed || s.loading || s.readFailed) return;
     const request = changes(s);
     s.notice = ''; s.invalid = '';
     if (!Object.keys(request).length) { s.notice = REFUSALS['no-change']; paint(app, ctx); return; }
@@ -180,9 +192,6 @@ window.woowAppSettings = (() => {
     }
     start(app, ctx, request, summary(app, s, request));
   }
-
-  // {}: the package runs a failed or interrupted apply again, or applies the saved settings to the admin account.
-  function again(app, ctx, question) { start(app, ctx, {}, question); }
 
   async function reveal(app, ctx) {
     const s = stateOf(app);
@@ -207,9 +216,18 @@ window.woowAppSettings = (() => {
       missing: `帳號「${name}」還不存在。`
     }[a.password] || '暫時無法確認密碼狀態。'));
     if (['pending', 'missing'].includes(a.password)) {
-      const b = button(a.password === 'missing' ? '建立這個管理員帳號' : '把保存的密碼套用到帳號', 'action', () => again(app, ctx,
-        (a.password === 'missing' ? `確定要以這裡保存的密碼在${who(app)}建立管理員帳號「${name}」？` : `確定要把這裡保存的密碼設給${who(app)}的「${name}」？這個帳號原本的登入會全部失效。`) + target(app)));
-      b.disabled = busy; box.append(b);
+      const last = s.data.apply || { state: 'idle' }, id = last.id ?? null;
+      const validId = typeof id === 'string' && id.length <= 64 && /^[A-Za-z0-9]/.test(id) && !/[^A-Za-z0-9._:-]/.test(id);
+      const canBind = s.data.bound_actions === 1 && typeof a.username === 'string' && a.username.length > 0
+        && ['idle', 'succeeded', 'failed', 'interrupted'].includes(last.state) && (validId || (id === null && last.state === 'idle'));
+      const request = { operation: 'sync-admin', id, state: last.state, admin: a.password, username: a.username };
+      const question = (a.password === 'missing' ? `確定要以這裡保存的密碼在${who(app)}建立管理員帳號「${name}」？`
+        : `確定要把這裡保存的密碼設給${who(app)}的「${name}」？這個帳號原本的登入會全部失效。`)
+        + ' 此操作會執行完整安裝程式，可能拉取映像、更動服務 unit、重新啟動服務並執行帳號及服務初始化。' + target(app);
+      const b = button(a.password === 'missing' ? '建立這個管理員帳號' : '把保存的密碼套用到帳號', 'action',
+        () => { if (canBind) start(app, ctx, request, question, true); });
+      b.disabled = busy || !canBind; box.append(b);
+      if (!canBind) box.append(el('p', '這個套件無法安全指定要執行的作業；請重新讀取或更新套件。', 'notice-inline'));
     }
     return box;
   }
@@ -233,8 +251,13 @@ window.woowAppSettings = (() => {
         : `上次套用${when(a.finished_at) ? `（${when(a.finished_at)}）` : ''}失敗：${a.code === 'timeout' ? '安裝程式沒有在時間內完成' : a.code === 'start-failed' ? '無法啟動背景套用' : '安裝程式停止了'}。`), 'bad'));
       if (a.admin?.ok && ACTIONS[a.admin.action]) box.append(el('p', '管理員帳號的部分已完成：' + ACTIONS[a.admin.action](a.admin.username || s.data.settings.admin_username), 'muted'));
       if (a.log_tail?.length) { const d = el('details'); d.append(el('summary', '查看安裝紀錄'), el('pre', a.log_tail.join('\n'))); box.append(d); }
-      const b = button('重新套用', 'action', () => again(app, ctx, `確定要重新套用${who(app)}上次沒有完成的設定？${target(app)}`));
-      b.disabled = busy; box.append(b);
+      const validId = typeof a.id === 'string' && a.id.length <= 64 && /^[A-Za-z0-9]/.test(a.id) && !/[^A-Za-z0-9._:-]/.test(a.id);
+      const canBind = s.data.bound_actions === 1 && validId;
+      const b = button('重新套用', 'action', () => {
+        if (canBind) start(app, ctx, { operation: 'retry', id: a.id }, `確定要重新套用${who(app)}上次沒有完成的設定？${target(app)}`, true);
+      });
+      b.disabled = busy || !canBind; box.append(b);
+      if (!canBind) box.append(el('p', '這個套件無法安全指定要重試的作業；請重新讀取或更新套件。', 'notice-inline'));
     }
     return box;
   }
@@ -249,7 +272,7 @@ window.woowAppSettings = (() => {
       if (!s.loading) section.append(button('重新讀取', 'action', () => load(app, ctx)));
       return;
     }
-    const busy = s.applying || running(s), form = el('div', undefined, 'app-settings');
+    const busy = s.applying || running(s) || s.unconfirmed || s.loading || s.readFailed, form = el('div', undefined, 'app-settings');
     for (const [name, label, type, placeholder, hint] of FIELDS) {
       const id = `omnigent-${name.replaceAll('_', '-')}`;
       const l = el('label'); l.htmlFor = id; l.append(document.createTextNode(label), el('span', name, 'field-key'));
@@ -271,9 +294,14 @@ window.woowAppSettings = (() => {
         const b = button('顯示目前密碼', 'link', () => reveal(app, ctx)); b.disabled = busy; form.append(b);
       }
     }
-    const apply = button(busy ? '套用中…' : '儲存並套用', 'action primary', () => save(app, ctx)); apply.disabled = busy;
+    const apply = button((s.applying || running(s)) ? '套用中…' : '儲存並套用', 'action primary', () => save(app, ctx)); apply.disabled = busy;
     const notice = el('p', s.notice, 'notice-line'); notice.setAttribute('role', 'alert');
     form.append(apply, notice);
+    if (s.unconfirmed) {
+      const ack = button('已檢查目前狀態', 'link', () => { s.unconfirmed = false; s.notice = ''; paint(app, ctx); });
+      ack.disabled = s.readFailed || s.loading || s.applying || running(s);
+      form.append(ack);
+    }
     section.append(form, applyStatus(app, ctx, s, busy));
     const info = s.data.info || {}, more = el('details', undefined, 'settings-info'), list = el('dl', undefined, 'details');
     for (const [label, value] of [['日常帳號（runner 登入用）', info.operator_username], ['網頁位址', info.bind && info.port ? `${info.bind}:${info.port}` : ''],
@@ -281,7 +309,7 @@ window.woowAppSettings = (() => {
       list.append(el('dt', label), el('dd', value || '—'));
     }
     more.append(el('summary', '其他項目（由安裝程式管理）'), list, el('p', '這些項目請用套件的 scripts/install.sh 變更。', 'muted'));
-    const reload = button('重新讀取設定', 'link', () => { s.notice = ''; load(app, ctx); }); reload.disabled = s.loading;
+    const reload = button('重新讀取設定', 'link', async () => { await load(app, ctx); if (!s.readFailed && !s.unconfirmed) { s.notice = ''; paint(app, ctx); } }); reload.disabled = s.loading;
     section.append(more, reload);
   }
 

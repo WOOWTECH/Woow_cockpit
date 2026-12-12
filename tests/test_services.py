@@ -780,6 +780,16 @@ class AppSettingsV2Contract(unittest.TestCase):
             self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"set": {"smtp_host": "x"}}')
         self.assertRegex(self.commands('/usr/bin/logger')[-1][-1], r'settings-apply\[smtp_host\] result=unconfirmed\Z')
 
+    def test_change_with_unreadable_result_is_unconfirmed_and_audited(self):
+        # The package can change state before returning invalid or excessive output.
+        for verb in ('apply', 'action'):
+            with self.subTest(verb=verb), patch.object(manager, 'run_settings', side_effect=manager.ServiceError('bad output')), \
+                    patch.object(manager, 'audit') as log:
+                result = manager.changing(None, 'n8n.service', 'settings-' + verb, 'n8n', [verb], '{}')
+                self.assertEqual(result['code'], 'unconfirmed')
+                self.assertIn('結果未確認', result['error'])
+                log.assert_called_once_with(None, 'n8n.service', 'settings-' + verb, 'unconfirmed')
+
     def test_output_too_deep_too_large_or_not_finite_is_no_answer_never_a_crash(self):
         deep = '[' * 100000 + ']' * 100000
         nested = json.dumps(dict(V2_GET, pad=json.loads('[' * 40 + ']' * 40)))
@@ -838,8 +848,59 @@ class AppSettingsV2Contract(unittest.TestCase):
         self.assertEqual(manager.audit_text('n8n.service\nscope=system x', 64), 'n8n.service_scope=system_x')
 
     RUN = '20261209-101500-4242'
-    FAILED = dict(V2_GET, apply={'id': RUN, 'kind': 'settings', 'changes': ['smtp_host'], 'state': 'failed',
+    FAILED = dict(V2_GET, engine='2.0.3', apply={'id': RUN, 'kind': 'settings', 'changes': ['smtp_host'], 'state': 'failed',
                                  'code': 'restart-failed'})
+
+    def test_omnigent_explicit_action_requires_capability_and_forwards_exact_payload(self):
+        request = {'operation': 'sync-admin', 'id': None, 'state': 'idle', 'admin': 'pending', 'username': 'admin'}
+        for capability in (None, 0, True, '1', 2):
+            with self.subTest(capability=capability):
+                self.package(get={'ok': True, 'schema': 1, 'bound_actions': capability})
+                result = self.main_with_stdin(['app-settings-omnigent-action', 'user:alice', 'omnigent-server.service'], json.dumps(request))
+                self.assertEqual(result['code'], 'action-unsupported')
+                self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get'])
+        self.package(get={'ok': True, 'schema': 1, 'bound_actions': 1})
+        result = self.main_with_stdin(['app-settings-omnigent-action', 'user:alice', 'omnigent-server.service'], json.dumps(request))
+        self.assertTrue(result['ok'])
+        self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get', 'action'])
+        self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']), request)
+
+    def test_omnigent_explicit_action_reports_stale_after_check(self):
+        self.package(get={'ok': True, 'schema': 1, 'bound_actions': 1},
+                     action={'ok': False, 'code': 'stale-run', 'error': 'run changed'})
+        result = self.main_with_stdin(['app-settings-omnigent-action', 'user:alice', 'omnigent-server.service'],
+                                      json.dumps({'operation': 'retry', 'id': self.RUN}))
+        self.assertEqual(result['code'], 'stale-run')
+        self.assertIn('result=refused:stale-run', self.commands('/usr/bin/logger')[-1][-1])
+
+    def test_bound_replay_requires_a_known_engine_and_never_downgrades(self):
+        for version in (None, '', '2.0.2', '2.0.3-rc1', '2.0.4-rc1', '2.0.5', '3.0.0', 203, [], '2.0.03'):
+            with self.subTest(version=version):
+                self.package(get=dict(self.FAILED, engine=version))
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                           json.dumps({'id': self.RUN, 'confirm': True}))
+                self.assertEqual(got['code'], 'replay-unsupported')
+                self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get'])
+                self.assertIn('result=refused:replay-unsupported', self.commands('/usr/bin/logger')[-1][-1])
+
+    def test_bound_replay_accepts_each_audited_engine(self):
+        for version in ('2.0.3', '2.0.4'):
+            with self.subTest(version=version):
+                self.package(get=dict(self.FAILED, engine=version))
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                           json.dumps({'id': self.RUN, 'confirm': True}))
+                self.assertTrue(got['started'])
+                self.assertEqual([c.args[0][-1] for c in self.settings_calls()], ['get', 'apply'])
+                self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']),
+                                 {'id': self.RUN, 'confirm': True})
+
+    def test_engine_stale_refusal_is_forwarded_after_race(self):
+        self.package(get=self.FAILED, apply={'ok': False, 'code': 'stale-run', 'error': 'run changed'})
+        result = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP],
+                                      json.dumps({'id': self.RUN, 'confirm': True}))
+        self.assertEqual((result['code'], result['message']), ('stale-run', 'run changed'))
+        self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']), {'id': self.RUN, 'confirm': True})
+        self.assertIn('result=refused:stale-run', self.commands('/usr/bin/logger')[-1][-1])
 
     def test_a_replay_confirms_with_true_only_for_the_failed_run_the_page_showed(self):
         # The page names the run it showed; the helper checks it is still the last one, failed or interrupted, then
@@ -852,12 +913,12 @@ class AppSettingsV2Contract(unittest.TestCase):
                 self.assertTrue(got['started'])
                 get, apply = self.settings_calls()
                 self.assertEqual((get.args[0][-1], apply.args[0][-1]), ('get', 'apply'))
-                self.assertEqual(json.loads(apply.kwargs['input']), {'confirm': True})
+                self.assertEqual(json.loads(apply.kwargs['input']), {'confirm': True, 'id': self.RUN})
                 self.assertIn(f'action=settings-apply[again:{self.RUN},confirmed] result=started',
                               self.commands('/usr/bin/logger')[-1][-1])
         self.package(get=self.FAILED)
         self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps({'id': self.RUN}))
-        self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']), {})
+        self.assertEqual(json.loads(self.settings_calls()[-1].kwargs['input']), {'id': self.RUN})
         self.assertIn(f'action=settings-apply[again:{self.RUN}] result=started', self.commands('/usr/bin/logger')[-1][-1])
         # A stale tab: another run is the last one now, or the shown one was replayed (succeeded) or is running.
         for last in (dict(self.FAILED['apply'], id='20261209-103000-777'), dict(self.FAILED['apply'], state='succeeded'),
@@ -876,6 +937,7 @@ class AppSettingsV2Contract(unittest.TestCase):
             self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], '{"confirm": true}')
         for text in ('{"set": {"smtp_host": "x"}, "confirm": true}', '{"clear": ["smtp_password"], "confirm": true}',
                      '{"confirm": false}', '{"confirm": "true"}', json.dumps({'set': {'smtp_host': 'x'}, 'id': self.RUN}),
+                     json.dumps({'set': {}, 'id': self.RUN}), json.dumps({'clear': [], 'id': self.RUN}),
                      '{"id": 5}', '{"id": ""}', '{"id": "a b"}', json.dumps({'id': 'x' * 65}), '{"id": "-x"}',
                      json.dumps({'confirm': True, 'id': self.RUN + chr(10)})):
             with self.subTest(text=text), self.assertRaisesRegex(manager.ServiceError, '格式不正確'):

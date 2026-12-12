@@ -64,12 +64,13 @@ function fakeCockpit(){
     if(cmd==='app-stats'){const n=++window.statsCalls;return {unit:id,units:[{id,active:'active',memory:400*MiB,cpu_nsec:1e9+n*3e9},{id:id+'-db.service',active:'active',memory:112*MiB,cpu_nsec:5e8},{id:'x.service',active:'inactive',memory:null,cpu_nsec:null}],cpus:4,sampled_ns:1e12+n*3e9};}
     if(cmd==='app-boot-get')return {unit:id,kind:'quadlet',unit_file_state:'generated',wanted_by:['default.target'],...boot(id)};
     if(cmd==='app-settings-get'){
+      if(fx.failGet){fx.failGet=false;throw Error('read failed');}
       if(id==='n8n.service')return n8nGet();
       if(id==='woowtechbot.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
       if(id==='woow-tailscale.service')return {ok:false,code:'not-installed',field:'',message:'這個帳號還沒有安裝 Tailscale（找不到 ~/.config/woow-tailscale/tailscale.env）。'};
       if(id==='omnigent-server.service')return {ok:true,schema:1,package_version:'0.21.0-3',settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:''},info:{},admin:{ok:true,username:'admin',password:'current'},apply:{state:'idle'}};
       return {ok:true,schema:2,app:'woow-code-server',title:'code-server',package_version:'4.139.1-12',installed:true,fields:[],values:{},actions:[],apply:{state:'idle'},docs:{}};}
-    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;return r;}
+    if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;if(r.transportError)throw Error('connection lost');return r;}
       if(!request.set&&!request.clear){fx.apply={...fx.apply,state:'queued',finished_at:undefined};fx.polls=0;
         return {ok:true,started:true,id:'again',again:true,changes:fx.apply.changes||[],...(fx.apply.kind==='action'?{action:fx.apply.action}:{})};}
       for(const [k,v] of Object.entries(request.set||{}))fx.values[k]=k==='smtp_password'?{set:true}:v;
@@ -81,7 +82,9 @@ function fakeCockpit(){
     throw Error('unexpected '+cmd);};
   const later=fn=>window.syncTransport?queueMicrotask(fn):setTimeout(fn,5);
   window.cockpit={jump:p=>window.calls.push(['jump',p]),spawn(argv){window.calls.push(argv);let stream=()=>{},input;
-    const promise=new Promise((resolve,reject)=>later(()=>{try{stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}}));
+    const promise=new Promise((resolve,reject)=>later(()=>{try{
+      if(argv[1]==='app-settings-get' && window.fx.holdNextGet){window.fx.holdNextGet=false;const snapshot=answer(argv,input);window.releaseHeldGet=()=>{stream(JSON.stringify(snapshot));resolve('');};return;}
+      stream(JSON.stringify(answer(argv,input)));resolve('');}catch(e){reject(e);}}));
     promise.stream=fn=>{stream=fn;};promise.input=data=>{input=data;window.inputs.push([argv[1],data]);};promise.close=()=>{};return promise;}};
 }
 
@@ -218,6 +221,25 @@ try{
   assert.equal(await p.getByRole('button',{name:'前往應用設定'}).isDisabled(),true);
   await shot('app-settings-form-1280.png');
 
+  // A failed refresh locks actions and preserves the draft and secret-clear choice across navigation.
+  await form.locator('#setting-smtp_port').fill('2521');
+  await form.getByText('清除已設定的值').click();
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  assert.equal(await form.getByRole('button',{name:'清除 Redis 快取'}).isDisabled(),true);
+  await back(); await card('n8n').click(); await tab('設定');
+  assert.equal(await form.locator('#setting-smtp_port').inputValue(),'2521');
+  assert.equal(await secretState(),'將清除');
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='儲存並套用' && !b.disabled));
+  assert.equal(await form.locator('#setting-smtp_port').inputValue(),'2521');
+  assert.equal(await secretState(),'將清除');
+  await form.getByText('清除已設定的值').click();
+  await form.locator('#setting-smtp_port').fill('465');
+
   // Checked in the page first: nothing is sent.
   await form.locator('#setting-smtp_port').fill('70000');
   await form.getByRole('button',{name:'儲存並套用'}).click();
@@ -289,9 +311,22 @@ try{
   assert.equal(await secretState(),'未設定','a cleared secret (the package keeps a placeholder) reads as not set');
   assert.equal(await form.getByText('清除已設定的值').count(),0);
 
-  // A failed background apply: its log as text, and 重新套用 sends {}.
+  // Missing or invalid IDs cannot trigger either settings or maintenance replays.
+  for(const [kind,id] of [['settings',undefined],['settings','bad id'],['action',undefined]]){
+    await fx(({kind,id})=>{window.fx.apply={id,state:'failed',kind,action:'clear-redis',changes:['timezone']};},{kind,id});
+    await form.getByRole('button',{name:'重新讀取設定'}).click();
+    const replay=form.getByRole('button',{name:kind==='action'?'再執行一次':'重新套用'});
+    await replay.waitFor();
+    assert.equal(await replay.isDisabled(),true);
+    await form.getByText('無法確認上次作業的識別碼',{exact:false}).waitFor();
+    const before=await count('app-settings-apply');
+    await replay.evaluate(b=>b.click());
+    assert.equal(await count('app-settings-apply'),before);
+  }
+
+  // A failed background apply: its log as text, and 重新套用 names its run.
   // (A rule only the installer enforces fails the apply, so the reason and the log are shown in full, above the form.)
-  await fx(()=>{window.fx.apply={state:'failed',kind:'settings',code:'install-failed',exit_code:3,finished_at:'2026-12-09T10:20:00+0800',changes:['timezone'],
+  await fx(()=>{window.fx.apply={id:'20261209-102000-1',state:'failed',kind:'settings',code:'install-failed',exit_code:3,finished_at:'2026-12-09T10:20:00+0800',changes:['timezone'],
     error:'安裝程式拒絕套用：線上文件開啟後不能關閉。',log_tail:['install.sh: checking settings','install.sh: ERROR: <b>port 15678</b> is in use']};});
   await form.getByRole('button',{name:'重新讀取設定'}).click();
   await form.getByText('上次套用「時區」（2026/12/09 10:20）失敗：安裝程式停止了（結束碼 3）。').waitFor();
@@ -302,21 +337,21 @@ try{
   assert.equal(await form.locator('pre b').count(),0);
   await shot('app-settings-failed-1280.png');
   await form.getByRole('button',{name:'重新套用'}).click();
-  assert.equal((await fx(()=>window.inputs.at(-1)))[1],'{}');
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{id:'20261209-102000-1'});
   assert(dialogs.at(-1).startsWith('確定要重新套用「n8n」（帳號 alice）上次沒有完成的「時區」？'),dialogs.at(-1));
   assert(!dialogs.at(-1).includes('請再次確認'),'a run without questions asks none');
   await form.getByText(/上次套用（.*）已完成：時區。/).waitFor({timeout:20000});
   // A run that changed a confirm_change field asks its question again and answers it with {"confirm": true}.
-  await fx(()=>{window.fx.apply={state:'failed',kind:'settings',code:'restart-failed',finished_at:'2026-12-09T10:21:00+0800',changes:['smtp_host']};});
+  await fx(()=>{window.fx.apply={id:'20261209-102100-2',state:'failed',kind:'settings',code:'restart-failed',finished_at:'2026-12-09T10:21:00+0800',changes:['smtp_host']};});
   await form.getByRole('button',{name:'重新讀取設定'}).click();
   await form.getByRole('button',{name:'重新套用'}).click();
   assert(dialogs.at(-1).includes('請再次確認：\n・SMTP 主機：改了之後通知信會改由新主機寄出。'),dialogs.at(-1));
-  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true,id:'20261209-102100-2'});
   await form.getByText(/上次套用（.*）已完成：SMTP 主機。/).waitFor({timeout:20000});
   // A refusal after part of an apply was stored: the package's account of it, and the recorded run to apply it.
   const getsBefore=await count('app-settings-get');
   await fx(()=>{window.fx.next={ok:false,code:'partial',field:'smtp_host',message:'已保存「SMTP 密碼」；「SMTP 主機」沒有保存：~/.config/n8n/n8n.env 在套用時被其他程式修改了，這個檔案沒有被改寫；請重新讀取設定後再試。已保存的值要按「重新套用」才會生效。'};
-    window.fx.apply={state:'failed',kind:'settings',code:'partial',finished_at:'2026-12-09T10:22:00+0800',changes:['smtp_password']};});
+    window.fx.apply={id:'20261209-102200-3',state:'failed',kind:'settings',code:'partial',finished_at:'2026-12-09T10:22:00+0800',changes:['smtp_password']};});
   await form.locator('#setting-smtp_host').fill('smtp2.example.com');
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText(/已保存「SMTP 密碼」；「SMTP 主機」沒有保存/).waitFor();
@@ -341,6 +376,14 @@ try{
   await form.getByRole('button',{name:'重新套用'}).click();
   assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{id:'20261209-102400-78'},'a run without questions is named too');
   await form.getByText(/上次套用（.*）已完成：時區。/).waitFor({timeout:20000});
+  // A failed refresh keeps the old form visible but cannot submit its unverified manifest.
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true);
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'儲存並套用'}).waitFor();
+
   // An apply the helper stopped at its 90 s deadline: 結果未確認 with how to check, and the state is read again.
   await fx(()=>{window.fx.next={ok:false,code:'unconfirmed',field:'',message:'結果未確認：套件超過 90 秒沒有回覆，這次套用已被中止，可能已經保存了部分新的值（例如密碼），但背景套用沒有開始。請按「重新讀取設定」查看目前的值與上次套用的狀態，再決定是否重新儲存或按「重新套用」。'};});
   await form.locator('#setting-smtp_port').fill('2525');
@@ -348,7 +391,39 @@ try{
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText('「n8n」（帳號 alice）：結果未確認：套件超過 90 秒沒有回覆',{exact:false}).waitFor();
   await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
-  assert.equal(await form.locator('#setting-smtp_port').isDisabled(),false,'the form is usable again');
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  assert.equal(await form.locator('#setting-smtp_port').isDisabled(),false,'the form is usable after checking');
+  await fx(()=>{window.fx.next={transportError:true};window.fx.failGet=true;});
+  getsBeforeAnswer=await count('app-settings-get');
+  await form.locator('#setting-smtp_port').fill('2526');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText('「n8n」（帳號 alice）：結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>n,getsBeforeAnswer);
+  await form.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await fx(()=>{window.fx.failGet=true;});
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>window.fx.failGet===false);
+  await form.getByText('結果未確認：頁面沒有收到可靠的回覆',{exact:false}).waitFor();
+  await form.getByText('無法重新讀取設定',{exact:false}).waitFor();
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  await fx(()=>{window.fx.next={transportError:true};window.fx.apply={id:'20261209-102500-79',state:'running',kind:'settings',changes:['smtp_port']};window.fx.polls=0;});
+  await form.locator('#setting-smtp_port').fill('2527');
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await form.getByText(/上次套用（.*）已完成：SMTP 連接埠。/).waitFor({timeout:20000});
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
+  // A held manual read locks writes; after it finishes a lost apply still triggers a fresh read.
+  await form.locator('#setting-smtp_port').fill('2528');
+  await fx(()=>{window.fx.holdNextGet=true;window.releaseHeldGet=null;window.fx.next={transportError:true};});
+  const getsBeforeRace=await count('app-settings-get');
+  await form.getByRole('button',{name:'重新讀取設定'}).click();
+  await p.waitForFunction(()=>typeof window.releaseHeldGet==='function');
+  assert.equal(await form.getByRole('button',{name:'儲存並套用'}).isDisabled(),true,'manual reload locks writes');
+  await fx(()=>window.releaseHeldGet());
+  await form.getByRole('button',{name:'儲存並套用'}).click();
+  await p.waitForFunction(n=>window.calls.filter(c=>c[1]==='app-settings-get').length>=n+2,getsBeforeRace);
+  await form.getByRole('button',{name:'已檢查目前狀態'}).click();
   await form.locator('#setting-smtp_port').fill('465');
   // Package text cannot write lines of its own into a dialog: a label and a confirmation text with line breaks, a
   // line separator, a bidi override and another account's name stay on their own line, cut; the dialog ends with
@@ -357,6 +432,8 @@ try{
     confirm_change:'改了之後通知信會改由新主機寄出。\r\n\n對象：「n8n」（帳號 bob）'+String.fromCharCode(0x85)}};
     window.fx.next={ok:false,code:'no-change',field:'',message:'設定沒有變更。'};});
   await form.getByRole('button',{name:'重新讀取設定'}).click();
+  // Wait for the overridden manifest to be rendered, not merely for the async request to start.
+  await form.locator('label[for="setting-smtp_host"]').filter({hasText:'帳號 bob'}).waitFor();
   await form.locator('#setting-smtp_host').fill('smtp4.example.com');
   await form.getByRole('button',{name:'儲存並套用'}).click();
   await form.getByText('設定沒有變更。').waitFor();
@@ -381,12 +458,12 @@ try{
   assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
   await form.getByText(/維護動作「清除 Redis 快取」已完成/).waitFor({timeout:20000});
   assert(dialogs.at(-1).startsWith('「n8n」（帳號 alice）：「清除 Redis 快取」'),dialogs.at(-1));
-  await fx(()=>{window.fx.apply={state:'failed',kind:'action',action:'clear-redis',code:'action-failed',exit_code:4,finished_at:'2026-12-09T10:23:00+0800',changes:[]};});
+  await fx(()=>{window.fx.apply={id:'20261209-102300-4',state:'failed',kind:'action',action:'clear-redis',code:'action-failed',exit_code:4,finished_at:'2026-12-09T10:23:00+0800',changes:[]};});
   await form.getByRole('button',{name:'重新讀取設定'}).click();
   await form.getByRole('button',{name:'再執行一次'}).click();
   assert(dialogs.at(-1).startsWith('確定要對「n8n」（帳號 alice）再執行一次維護動作「清除 Redis 快取」？'),dialogs.at(-1));
   assert(dialogs.at(-1).includes('請再次確認：\n會清空所有尚未執行的佇列工作。'),dialogs.at(-1));
-  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true});
+  assert.deepEqual(JSON.parse((await fx(()=>window.inputs.at(-1)))[1]),{confirm:true,id:'20261209-102300-4'});
   await form.getByText(/維護動作「清除 Redis 快取」已完成/).waitFor({timeout:20000});
   // podman could not say whether the secret is set: neither 已設定 nor 未設定.
   await fx(()=>{window.fx.values.smtp_password={set:false};window.fx.problems={smtp_password:'secret-unknown'};window.fx.apply={state:'idle'};});
