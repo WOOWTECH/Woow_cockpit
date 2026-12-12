@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / 'app-settings'
@@ -51,6 +52,17 @@ if tool == 'systemctl':
     if words[0] == 'is-active':
         sys.exit(0 if words[-1] in state.get('active', []) else 3)
     if words[0] == 'show':
+        if '--property=LoadState' in words and '--property=ActiveState' in words:
+            if state.get('show_exit'):
+                sys.exit(state['show_exit'])
+            if 'show_output' in state:
+                print(state['show_output'], end='')
+                sys.exit(0)
+            unit = words[1]
+            load = 'loaded' if unit in state.get('active', []) else 'not-found'
+            active = 'active' if unit in state.get('active', []) else 'inactive'
+            print(f'LoadState={load}\nActiveState={active}')
+            sys.exit(0)
         prop = next(word.split('=', 1)[1] for word in words if word.startswith('--property='))
         unit = words[-1]
         if prop == 'LoadState':
@@ -799,6 +811,65 @@ class Commands(unittest.TestCase):
         code, data = self.p.run('run')
         self.assertEqual((code, data['code']), (1, 'no-request'))
 
+    def test_unit_state_fail_closed_before_writes_and_preserves_running_status(self):
+        self.p.state.mkdir(parents=True, exist_ok=True)
+        request_path = self.p.state / 'settings-request.json'
+        status_path = self.p.state / 'settings-apply.json'
+        request_path.write_text('{"original":"request"}\n')
+        status_path.write_text('{"state":"running","id":"old-run"}\n')
+        env_before = self.p.env_file.read_bytes()
+        request_before, status_before = request_path.read_bytes(), status_path.read_bytes()
+        cases = [
+            ({'show_exit': 1}, 'systemd-unavailable'),
+            ({'show_exit': 124}, 'systemd-unavailable'),
+            ({'show_exit': 127}, 'systemd-unavailable'),
+            ({'show_output': ''}, 'systemd-unavailable'),
+            ({'show_output': 'LoadState=loaded\n'}, 'systemd-unavailable'),
+            ({'show_output': 'x' * 1025}, 'systemd-unavailable'),
+            ({'show_output': 'LoadState=loaded\nActiveState=inactive\nActiveState=active\n'}, 'systemd-unavailable'),
+            ({'show_output': 'LoadState=masked\nActiveState=inactive\n'}, 'systemd-unavailable'),
+            ({'show_output': 'LoadState=loaded\nActiveState=unknown\n'}, 'systemd-unavailable'),
+            *[({'show_output': f'LoadState=loaded\nActiveState={state}\n'}, 'busy')
+              for state in ('active', 'reloading', 'activating', 'deactivating', 'refreshing')],
+        ]
+        for state, expected in cases:
+            with self.subTest(state=state):
+                self.p.set_shim(loaded=N8N_UNITS, **state)
+                rc, answer = self.apply({'set': {'timezone': 'UTC', 'smtp_password': 'synthetic-password'}})
+                self.assertEqual((rc, answer['code']), (1, expected))
+                self.assertEqual(self.p.env_file.read_bytes(), env_before)
+                self.assertEqual(request_path.read_bytes(), request_before)
+                self.assertEqual(status_path.read_bytes(), status_before)
+                self.assertFalse(any(c['argv'][:2] == ['secret', 'create'] for c in self.p.calls('podman')))
+                self.assertEqual(self.p.calls('systemd-run'), [])
+                self.assertEqual(self.p.run('get')[1]['apply']['state'], 'running')
+        for output in ('LoadState=not-found\nActiveState=inactive\n',
+                       'LoadState=loaded\nActiveState=inactive\n',
+                       'LoadState=loaded\nActiveState=failed\n'):
+            with self.subTest(output=output):
+                self.p.set_shim(loaded=N8N_UNITS, show_output=output, systemd_run='record')
+                self.assertEqual(self.p.run('get')[1]['apply']['state'], 'interrupted')
+
+    def test_unavailable_manager_cannot_start_action_or_replay(self):
+        manifest = copy.deepcopy(N8N)
+        manifest['actions'][0].pop('available_when', None)
+        self.p.write_manifest(manifest)
+        self.p.state.mkdir(parents=True, exist_ok=True)
+        request_path = self.p.state / 'settings-request.json'
+        status_path = self.p.state / 'settings-apply.json'
+        request_path.write_text('{"original":"request"}\n')
+        status_path.write_text(json.dumps({'state': 'failed', 'id': 'old-run', 'kind': 'settings',
+                                           'changes': ['timezone'], 'install': True, 'restart': []}))
+        before = (self.p.env_file.read_bytes(), request_path.read_bytes(), status_path.read_bytes())
+        self.p.set_shim(loaded=N8N_UNITS, show_exit=1)
+        for args, request in ((('apply',), {'id': 'old-run'}),
+                              (('action', 'clear-redis'), {'confirm': True})):
+            with self.subTest(args=args):
+                rc, answer = self.p.run(*args, stdin=request)
+                self.assertEqual((rc, answer['code']), (1, 'systemd-unavailable'))
+                self.assertEqual((self.p.env_file.read_bytes(), request_path.read_bytes(), status_path.read_bytes()), before)
+                self.assertFalse(self.p.calls('systemd-run'))
+
     def test_refusals_are_one_json_line_with_exit_1(self):
         cases = [
             ('not json', 'input'), ('[]', 'input'), ('', 'input'), ('{"set": {}, "other": 1}', 'input'),
@@ -1066,6 +1137,69 @@ class Commands(unittest.TestCase):
         self.p.write_manifest(manifest)
         (self.p.home / 'install-exit').unlink()
         self.assertEqual(self.apply({})[0], 0)
+
+    def test_new_run_ids_have_randomness_even_with_same_time_and_pid(self):
+        with patch.object(engine.time, 'strftime', return_value='20261209-101500'), \
+             patch.object(engine.os, 'getpid', return_value=4242):
+            ids = [engine.new_id() for _ in range(1000)]
+        self.assertEqual(len(set(ids)), len(ids))
+        for run_id in ids:
+            self.assertRegex(run_id, r'^20261209-101500-4242-[0-9a-f]{32}$')
+            self.assertLessEqual(len(run_id), 64)
+
+    def test_bound_replay_accepts_historical_time_pid_id(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.apply({'set': {'timezone': 'UTC'}})
+        status = self.p.status()
+        old_id = '20261209-101500-4242'
+        status['id'] = old_id
+        (self.p.state / 'settings-apply.json').write_text(json.dumps(status))
+        (self.p.home / 'install-exit').unlink()
+        code, result = self.apply({'id': old_id})
+        self.assertEqual((code, result['again']), (0, True))
+
+    def test_bound_replay_rejects_a_changed_run_before_starting(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.assertEqual(self.apply({'set': {'timezone': 'UTC'}})[0], 0)
+        first = self.p.status()['id']
+        self.assertEqual(self.apply({'set': {'timezone': 'Asia/Tokyo'}})[0], 0)
+        second = self.p.status()['id']
+        self.assertNotEqual(first, second)
+        before = self.p.status()
+        calls = list(self.p.script_calls('install'))
+        code, result = self.apply({'id': first, 'confirm': True})
+        self.assertEqual((code, result['code']), (1, 'stale-run'))
+        self.assertEqual(self.p.status(), before)
+        self.assertEqual(self.p.script_calls('install'), calls)
+        (self.p.home / 'install-exit').unlink()
+        code, result = self.apply({'id': second})
+        self.assertEqual((code, result['again']), (0, True))
+        self.assertEqual(self.p.status()['state'], 'succeeded')
+
+    def test_bound_action_replay_still_requires_its_confirmation(self):
+        text = self.p.env_file.read_text().replace('EXECUTIONS_MODE=regular', 'EXECUTIONS_MODE=queue')
+        self.p.env_file.write_text(text)
+        (self.p.home / 'clear-redis-exit').write_text('5')
+        self.p.run('action', 'clear-redis', stdin={'confirm': True})
+        run_id = self.p.status()['id']
+        (self.p.home / 'clear-redis-exit').unlink()
+        self.assertEqual(self.apply({'id': run_id})[1]['code'], 'confirm-required')
+        self.assertEqual(len(self.p.script_calls('clear-redis')), 1)
+        code, result = self.apply({'id': run_id, 'confirm': True})
+        self.assertEqual((code, result['action']), (0, 'clear-redis'))
+        self.assertEqual(len(self.p.script_calls('clear-redis')), 2)
+
+    def test_bound_replay_refuses_wrong_state_and_invalid_requests(self):
+        (self.p.home / 'install-exit').write_text('3')
+        self.apply({'set': {'timezone': 'UTC'}})
+        run_id = self.p.status()['id']
+        for request in ({'id': ''}, {'id': None}, {'id': []}, {'id': 'bad id'},
+                        {'id': 'x' * 65}, {'id': run_id, 'set': {}}, {'id': run_id, 'clear': []}):
+            with self.subTest(request=request):
+                self.assertEqual(self.apply(request)[1]['code'], 'input')
+        (self.p.home / 'install-exit').unlink()
+        self.assertEqual(self.apply({'id': run_id})[0], 0)
+        self.assertEqual(self.apply({'id': run_id})[1]['code'], 'stale-run')
 
     def test_a_damaged_status_file_never_breaks_get_or_a_replay(self):
         self.p.state.mkdir(parents=True, exist_ok=True)

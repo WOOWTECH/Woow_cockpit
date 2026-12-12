@@ -133,7 +133,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 ### get
 
 ```json
-{"ok": true, "schema": 2, "engine": "2.0.2", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
+{"ok": true, "schema": 2, "engine": "2.0.4", "app": "n8n", "title": "n8n", "package_version": "2.43.6",
  "installed": true,
  "fields": [{"key": "smtp_password", "label": "SMTP 密碼", "description": "…", "type": "password", "group": "app",
              "apply": "runtime", "required": false, "readonly": false, "maxlength": 1024, "clearable": true,
@@ -216,3 +216,11 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 本 repo：`python3 -m unittest tests.test_app_settings`（CI 的 `unittest discover` 會一起跑）。以假的套件目錄（薄殼＋引擎複本＋清單＋假腳本）與假的 `systemctl`、`systemd-run`、`podman`、`git`（PATH 上的替身）測試清單驗證、env 檔保留註解與順序、秘密遮蔽、型別檢查與注入字元、`confirm_change`、`first`、背景服務的命令列、`{}` 重新執行、中斷、動作、文件上限、結束碼與 JSON 形狀；數字上限、podman 失敗與 secret 不存在的區別、寫入前的完整檢查與部分保存、重新套用時再確認；`VERSIONS` 必須登記目前引擎的 SHA-256。`scripts/check_source.py` 另檢查這個資料夾沒有 shell 呼叫、兩個範例清單通過引擎驗證。
 
 套件端：釘住引擎 SHA-256、全新家目錄的 `get`，以及（有實機時）改一個 runtime 項目後確認 env 檔內容與權限、只有宣告且正在執行的服務重新啟動、停止中的應用沒有被啟動、應用確實套用新值。
+
+### 綁定重新執行的作業（引擎 2.0.3）
+
+重新執行可送 `{"id": "先前顯示的作業 id"}`，需要確認時送 `{"id": "…", "confirm": true}`。引擎持有設定鎖時重新讀取最後一次作業；id 不符或狀態不是 failed／interrupted 時回 `stale-run`，不啟動動作。id 不能和 set／clear 一起送。不帶 id 的舊式重新執行仍可用，無法保證綁定；呼叫端必須確認引擎支援後才依賴此保護。Cockpit helper 也必須透傳 id，舊版 helper 會移除它。
+
+### systemd 狀態確認（引擎 2.0.4）
+
+設定鎖內以 `systemctl --user show` 檢查背景服務的載入與執行狀態。服務不存在或確定已停止才允許繼續；執行中與啟停轉換中的服務回 `busy`。無法連線、逾時或狀態無法辨識時回 `systemd-unavailable`，在寫入 env、secret 或作業檔之前停止。狀態讀取失敗時不把執行中的作業推定為中斷。
