@@ -2,7 +2,7 @@
 
 Ubuntu 裝置管理介面的部署來源。將 woowtech 品牌樣式、既有服務管理、Podman 應用「備份與還原」、獨立「畫面參考」套件及安裝／回退工具集中維護，供其他設備重複部署。
 
-**目前版本：2026.12.12.1。** 參考環境為 Ubuntu 24.04.4 LTS、Cockpit 362、cockpit-podman 124。此專案提供品牌介面、既有服務管理（應用軟體頁的分頁與 Home Assistant 外掛相同：資訊／相關文件／設定／日誌；應用套件支援時可在「設定」修改應用本身的設定，Omnigent 另有專用設定頁）與應用備份還原（含從 Home Assistant 備份匯入 EMQX、Odoo、n8n、Nextcloud、Omnigent、LiteLLM、Hermes、Headscale、OpenDesign、code-server 十個服務）；應用服務、Quadlet、資料庫與客戶資料須由各自專案部署。
+**目前版本：2026.12.12.2。** 參考環境為 Ubuntu 24.04.4 LTS、Cockpit 362、cockpit-podman 124。此專案提供品牌介面、既有服務管理（應用軟體頁的分頁與 Home Assistant 外掛相同：資訊／相關文件／設定／日誌；應用套件支援時可在「設定」修改應用本身的設定，Omnigent 另有專用設定頁）與應用備份還原（含從 Home Assistant 備份匯入 EMQX、Odoo、n8n、Nextcloud、Omnigent、LiteLLM、Hermes、Headscale、OpenDesign、code-server 十個服務）；應用服務、Quadlet、資料庫與客戶資料須由各自專案部署。
 
 ## 快速部署
 

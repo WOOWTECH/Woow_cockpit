@@ -188,6 +188,17 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.12.2：設定引擎 2.0.5
+
+服務管理 helper 接受套件內的設定引擎 2.0.5 做指定作業的重新套用，引擎正本更新到 2.0.5（PR #38）。應用頁沒有改變。各 Podman 套件在這一版發布之後，以各自的 PR 改用 2.0.5。
+
+- **引擎 2.0.5**：自訂環境變數（`env_list`）的名稱除了照打的比對，也以正規形式比對（轉成大寫、以 `__` 分段並丟掉空的段落）。受保護的名稱（`deny` 條目、其他項目與 companions 的鍵、區塊外已有的鍵）換成大小寫或 `__` 數量不同的寫法，也算同一個名稱，回 `env-reserved`。新的選用鍵 `hocon_prefix` 給以 hocon 讀環境變數覆寫的應用使用，填了之後這個前綴開頭的名稱以設定路徑比對。照打就符合保護名稱的，錯誤碼與訊息和 2.0.4 相同；背景作業、鎖與重新套用的程式碼沒有改變。`app-settings/VERSIONS` 登記 `2.0.5  ee7946dc…`，套件要逐位元組複製這份引擎並釘同一個 SHA-256。規則、範圍與已知限制見 [app-settings/README.md](../app-settings/README.md) 的「自訂環境變數名稱的比對（引擎 2.0.5）」。
+- **helper**：`BOUND_REPLAY_ENGINES` 改為 2.0.3、2.0.4、2.0.5，對 2.0.5 的處理與 2.0.4 相同；其他版本仍不執行指定作業。2026.12.12.1 的 helper 只認 2.0.3、2.0.4：遇到改用 2.0.5 的套件時，設定的讀取與儲存照常，「重新套用」則回 `replay-unsupported`、不執行，頁面請使用者更新套件，但這時要更新的是 Cockpit。所以裝置先更新到這一版，再更新改用 2.0.5 的套件。
+- **套件端**：2026-12-12 發布時，13 個 Podman 套件的預設分支已帶引擎 2.0.4（有 `config/settings.json`），都還沒有改用 2.0.5；Omnigent 套件仍是協定 1，不使用這個引擎。裝置上的應用套件要更新到帶引擎的版本並執行一次安裝或升級，「設定」、版本與「相關文件」才會由套件提供。套件改用 2.0.5 後，已存好的自訂環境變數若有新拒絕的寫法，讀取照常顯示；下次儲存這份清單時回 `env-reserved` 並指出名稱，刪掉那一筆即可。
+- **Omnigent 設定頁**：Omnigent 套件 0.21.0-5（Woow_podman_omnigent_package #18）已於 2026-12-12 發布，`get` 回報 `bound_actions: 1`。裝置上的 Omnigent 套件更新到 0.21.0-5 並執行一次安裝或升級後，「重新套用」與「把保存的密碼套用到帳號」／「建立這個管理員帳號」可以使用；0.21.0-4 上仍停用並提示更新套件。CI 的新舊版串接測試改釘 0.21.0-5 的提交 `fa10bbb5`（PR #37，只改 workflow）。
+- 有 Apporo 雙入口的主機：這一版更新了共同後端的服務管理 helper，Apporo 入口的紀錄綁定共同後端的內容，所以更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)）。
+- 驗證：CI 的單元測試（引擎 `tests/test_app_settings.py` 新增名稱比對的測試；helper `tests/test_services.py` 接受 2.0.5，拒絕 `2.0.5-rc1`、`2.0.6` 與前後有空白的版本字串）、兩個品牌安裝後的畫面測試，以及新舊版串接測試（CI 的引擎固定在 2.0.4 的 `5ecf10e7`；PR #38 另以 2.0.5 的分支在本機跑過同樣 9 項）。13 個套件目前的 `config/settings.json` 以 2.0.4 與 2.0.5 各驗證一次，結果相同。還沒有在實際裝置上安裝驗收，也沒有在真實的應用上驗證名稱比對。
+
 ## 2026.12.12.1：應用頁分頁對齊外掛與通用設定表單
 
 「工具 → 應用軟體」的應用頁改成和 Home Assistant 外掛頁相同的四個分頁：資訊／相關文件／設定／日誌（PR #33）。「設定」改用通用表單，欄位由各 Podman 套件自己宣告，讀取與套用交給套件內的應用設定引擎（設定協定 v2，引擎正本在 [app-settings/](../app-settings/README.md)，PR #31）。細節見 [apps-catalog/README.md](../apps-catalog/README.md)。
