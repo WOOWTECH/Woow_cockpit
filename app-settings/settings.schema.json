@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WOOWTECH/Woow_cockpit/blob/main/app-settings/settings.schema.json",
+  "title": "WOOWTECH Podman package settings manifest (config/settings.json), protocol v2",
+  "description": "Read by scripts/lib/woow_app_settings.py (the engine), which validates the same rules strictly and refuses a manifest it does not fully understand. Paths: env files are relative to the owner's home directory and must be below .config/<dir>/; scripts, documents and version files are relative to the package checkout (the parent of scripts/). User-facing text is Traditional Chinese.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "app", "env_file", "fields"],
+  "properties": {
+    "schema": {"const": 2, "description": "Protocol version of this manifest."},
+    "app": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+      "description": "The package id: the name in ~/.config/<app>/package-dir (written by install.sh), the state directory ~/.local/state/<app>/ and the transient unit <app>-settings-apply.service."
+    },
+    "title": {"type": "string", "minLength": 1, "maxLength": 60, "description": "Display name; defaults to app."},
+    "env_file": {"$ref": "#/$defs/homePath", "description": "The package's main env file, e.g. .config/n8n/n8n.env (mode 0600). get/apply refuse with not-installed while it is missing."},
+    "quadlet_app": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+      "description": "The quadlet-lib app name (~/.local/state/woow-quadlet/<quadlet_app>/: manifest = installed, lock.d = installer running, pending-restart); defaults to app."
+    },
+    "version": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {"$ref": "#/$defs/versionSource"},
+      "description": "Where get finds package_version; the first source that yields a version wins."
+    },
+    "docs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "guide": {"$ref": "#/$defs/markdownPath", "description": "doc guide: the user guide (Traditional Chinese Markdown)."},
+        "changelog": {"$ref": "#/$defs/markdownPath", "description": "doc changelog: the package changelog."},
+        "homepage": {"type": "string", "pattern": "^https://", "maxLength": 300, "description": "Link shown next to the documents."}
+      }
+    },
+    "units": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/unit"},
+      "description": "The only units the engine may restart (systemctl --user restart). Units that are not loaded on a host (optional topology) are skipped."
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv"],
+      "properties": {
+        "argv": {"$ref": "#/$defs/argv", "description": "The package installer, e.g. [\"scripts/install.sh\"]; run after the env file was written, in the package directory, never through a shell."},
+        "pass_set": {"type": "boolean", "default": false, "description": "Also pass --set KEY=VALUE for every env key of a changed install field (never a password)."}
+      },
+      "description": "Required when a field has apply: install."
+    },
+    "apply_timeout": {"type": "integer", "minimum": 60, "maximum": 7200, "default": 1800, "description": "Seconds a background run may take (RuntimeMaxSec of the transient unit)."},
+    "fields": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/field"}},
+    "actions": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/action"}}
+  },
+  "$defs": {
+    "pathPart": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"},
+    "packagePath": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){0,7}$",
+      "description": "Relative to the package checkout; no '..', no hidden parts."
+    },
+    "markdownPath": {"allOf": [{"$ref": "#/$defs/packagePath"}, {"pattern": "\\.[mM][dD]$"}]},
+    "homePath": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^\\.config(/[A-Za-z0-9_][A-Za-z0-9._-]{0,127}){2,}$",
+      "description": "Relative to the owner's home directory, below .config/<dir>/."
+    },
+    "envKey": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+    "envToken": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_.:/@+,=-]*$"},
+    "unit": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^(?!dbus|systemd-|user@|user-runtime-dir@|cockpit|podman|pipewire|wireplumber|pulseaudio|gpg-agent|ssh-agent|xdg-|at-spi|gnome-|init\\.)(?!.*-settings-apply\\.service$)[A-Za-z0-9][A-Za-z0-9_.:-]{0,190}\\.service$",
+      "description": "A .service of this app; never a template, a session or Podman unit, or the engine's own unit."
+    },
+    "label": {"type": "string", "minLength": 1, "maxLength": 80},
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "prefixItems": [{"$ref": "#/$defs/packagePath"}],
+      "items": {"type": "string", "minLength": 1, "maxLength": 256},
+      "description": "argv[0] is a script of the package (.sh runs with bash, .py with python3 -I, anything else directly); the other items are passed as they are."
+    },
+    "versionSource": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "file": {"$ref": "#/$defs/packagePath", "description": "First non-empty line, e.g. VERSION."},
+        "changelog": {"$ref": "#/$defs/packagePath", "description": "First Markdown heading that starts with a version, e.g. '## 0.12.0-r10'."},
+        "image_tag": {"$ref": "#/$defs/packagePath", "description": "Tag of the last Image= line of a Quadlet file."},
+        "git": {"const": "describe", "description": "git describe --tags --always of the checkout."}
+      }
+    },
+    "restart": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/unit"},
+      "description": "Each unit must also be listed in units."
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["env", "podman_secret", "env_block"]},
+        "file": {"$ref": "#/$defs/homePath", "description": "env and env_block: another env file than env_file."},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$", "description": "podman_secret: the secret name (created with podman secret create --replace, value on stdin)."}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "podman_secret"}}}, "then": {"required": ["name"], "not": {"required": ["file"]}}},
+        {"if": {"properties": {"kind": {"enum": ["env", "env_block"]}}}, "then": {"not": {"required": ["name"]}}}
+      ]
+    },
+    "companion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["env", "if_set", "if_empty"],
+      "properties": {
+        "env": {"$ref": "#/$defs/envKey"},
+        "if_set": {"anyOf": [{"$ref": "#/$defs/envToken"}, {"type": "null"}]},
+        "if_empty": {"anyOf": [{"$ref": "#/$defs/envToken"}, {"type": "null"}]}
+      },
+      "description": "Another env key written with the field: if_set when the field's value is not empty, if_empty when it is; null removes the key."
+    },
+    "field": {
+      "type": "object",
+      "required": ["key", "label", "type", "apply"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "The HA add-on option name where one exists (e.g. smtp_host)."},
+        "label": {"$ref": "#/$defs/label"},
+        "description": {"type": "string", "maxLength": 1000, "description": "What changes and when it takes effect; same sentence as the HA add-on and PaaS where possible."},
+        "type": {"enum": ["text", "password", "select", "boolean", "number", "url", "email", "env_list"]},
+        "group": {"enum": ["app", "advanced"], "description": "Defaults to app (advanced for env_list)."},
+        "apply": {"enum": ["runtime", "install", "first"], "description": "runtime: write the env file, then restart the listed units. install: write the env file, then run install.argv. first: used by the first install only; read-only once the package is installed."},
+        "env": {
+          "anyOf": [
+            {"$ref": "#/$defs/envKey"},
+            {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": {"$ref": "#/$defs/envKey"}}
+          ],
+          "description": "storage kind env: the key(s) written with the value; the first one is read back (e.g. [\"GENERIC_TIMEZONE\", \"TZ\"])."
+        },
+        "storage": {"$ref": "#/$defs/storage", "description": "Defaults to {\"kind\": \"env\"} (env_list: {\"kind\": \"env_block\"}) in env_file."},
+        "restart": {"$ref": "#/$defs/restart", "description": "Required for apply: runtime, refused otherwise."},
+        "default": {"description": "Shown while the env key is not set; checked like an input value. Not allowed for password; required for boolean and for a required select; [] only for env_list."},
+        "required": {"type": "boolean", "default": false, "description": "An empty value is refused (not for boolean and env_list)."},
+        "confirm_change": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Shown before applying a change of this field; apply requires the key in confirm."},
+        "clearable": {"type": "boolean", "default": false, "description": "password: may be cleared with clear."},
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": {"value": {"type": "string", "maxLength": 256}, "label": {"$ref": "#/$defs/label"}}
+          }
+        },
+        "min": {"type": "number"},
+        "max": {"type": "number"},
+        "step": {"type": "number", "exclusiveMinimum": 0, "description": "A hint for the page; not checked."},
+        "integer": {"type": "boolean", "default": true},
+        "minlength": {"type": "integer", "minimum": 0, "maximum": 4096},
+        "maxlength": {"type": "integer", "minimum": 1, "maximum": 16384, "description": "Defaults: text/password 1024, url 2048, email 254, env_list values 4096."},
+        "pattern": {"type": "string", "maxLength": 500, "description": "Python re.fullmatch on the value (text, password)."},
+        "allow_chars": {
+          "type": "string",
+          "pattern": "^[ \"'\\\\$`%]*$",
+          "maxLength": 7,
+          "description": "Characters refused by default (blank, quotes, backslash, $, `, %) that this field allows: only for values that reach the app through podman --env-file, never rendered into a Quadlet Environment= line. Control characters, a leading quote, a trailing backslash, blanks around the value and ' #' are always refused."
+        },
+        "placeholder": {"type": "string", "minLength": 1, "maxLength": 200},
+        "true_value": {"$ref": "#/$defs/envToken", "default": "true"},
+        "false_value": {"$ref": "#/$defs/envToken", "default": "false"},
+        "schemes": {"type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": {"enum": ["http", "https"]}},
+        "deny": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {"type": "string", "pattern": "^[A-Za-z0-9_*?]{1,128}$"},
+          "description": "env_list: fnmatch patterns of names the list may not set (the engine also refuses every field and companion env key, names already set outside the block, PATH, HOME and LD_*)."
+        },
+        "max_items": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64},
+        "companions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/companion"}}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "text"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "minlength", "maxlength", "pattern", "allow_chars", "placeholder", "companions"]}}},
+        {"if": {"properties": {"type": {"const": "password"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "minlength", "maxlength", "pattern", "allow_chars", "placeholder", "clearable"]}, "not": {"required": ["default"]}}},
+        {"if": {"properties": {"type": {"const": "select"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "options", "companions"]}, "required": ["options"]}},
+        {"if": {"properties": {"type": {"const": "boolean"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "true_value", "false_value"]}, "required": ["default"], "not": {"required": ["required"]}}},
+        {"if": {"properties": {"type": {"const": "number"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "min", "max", "step", "integer", "placeholder"]}}},
+        {"if": {"properties": {"type": {"const": "url"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "maxlength", "schemes", "allow_chars", "placeholder", "companions"]}}},
+        {"if": {"properties": {"type": {"const": "email"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "maxlength", "placeholder", "companions"]}}},
+        {"if": {"properties": {"type": {"const": "env_list"}}}, "then": {"propertyNames": {"enum": ["key", "label", "description", "type", "group", "apply", "env", "storage", "restart", "default", "required", "confirm_change", "max_items", "maxlength", "deny", "allow_chars"]}, "not": {"anyOf": [{"required": ["env"]}, {"required": ["required"]}]}}},
+        {"if": {"properties": {"apply": {"const": "runtime"}}}, "then": {"required": ["restart"]}, "else": {"not": {"required": ["restart"]}}}
+      ]
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "argv"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$", "description": "settings.py action <id>, e.g. reset-video-tools."},
+        "label": {"$ref": "#/$defs/label"},
+        "description": {"type": "string", "maxLength": 1000},
+        "confirm": {"type": "string", "minLength": 1, "maxLength": 500, "description": "The question shown before running it; the request must then carry {\"confirm\": true}."},
+        "group": {"enum": ["app", "advanced"]},
+        "argv": {"$ref": "#/$defs/argv"},
+        "restart": {"$ref": "#/$defs/restart", "description": "Restarted after argv succeeded."},
+        "timeout": {"type": "integer", "minimum": 10, "description": "Seconds; at most apply_timeout - 30 (default 600)."},
+        "available_when": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["env", "in"],
+          "properties": {
+            "env": {"$ref": "#/$defs/envKey", "description": "A key of env_file."},
+            "in": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "maxLength": 128}},
+            "default": {"type": "string", "maxLength": 128, "description": "The value while the key is not set."},
+            "note": {"type": "string", "maxLength": 200, "description": "Why it is unavailable otherwise."}
+          }
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,7 @@
 import ast
 from html.parser import HTMLParser
 import gzip
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -44,6 +45,10 @@ UNITS = {
     },
 }
 CATALOG_REQUIRED = ('schema', 'id', 'name', 'owner', 'adapter', 'quadlet', 'units')
+# The app settings engine the Podman packages vendor (app-settings/README.md); not installed by manage.py.
+APP_SETTINGS = 'app-settings'
+APP_SETTINGS_FILES = ('woow_app_settings.py', 'settings-stub.py', 'settings.schema.json', 'VERSIONS', 'README.md',
+                      'examples/n8n.settings.json', 'examples/pi-agent.settings.json')
 # Process launchers that go through a shell; the engine must use fixed argv lists (CONTRACT section 10).
 SHELL_CALLS = {'os.system', 'os.popen', 'subprocess.getoutput', 'subprocess.getstatusoutput'}
 # DOM sinks that parse HTML; the page must build DOM with textContent (CONTRACT section 11).
@@ -194,20 +199,52 @@ def check_engine():
     assert not missing, f'Missing backup engine modules: {", ".join(missing)}'
     sources = [helper] + sorted(p for p in (engine / 'woowbackup').rglob('*.py') if '__pycache__' not in p.parts)
     for path in sources:
-        where = path.relative_to(ROOT)
-        try:
-            tree = ast.parse(path.read_bytes(), filename=str(where))  # syntax check without importing
-        except SyntaxError as error:
-            raise AssertionError(f'{where}:{error.lineno}: syntax error: {error.msg}') from None
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            name = dotted(node.func)
-            assert name not in SHELL_CALLS, f'{where}:{node.lineno}: {name}() runs a shell; use a fixed argv list'
-            for keyword in node.keywords:
-                literal_false = isinstance(keyword.value, ast.Constant) and keyword.value.value is False
-                assert keyword.arg != 'shell' or literal_false, f'{where}:{node.lineno}: shell= must stay False'
+        no_shell(path)
     return len(sources)
+
+
+def no_shell(path):
+    """Syntax check without importing; no process launcher that goes through a shell."""
+    where = path.relative_to(ROOT)
+    try:
+        tree = ast.parse(path.read_bytes(), filename=str(where))
+    except SyntaxError as error:
+        raise AssertionError(f'{where}:{error.lineno}: syntax error: {error.msg}') from None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = dotted(node.func)
+        assert name not in SHELL_CALLS, f'{where}:{node.lineno}: {name}() runs a shell; use a fixed argv list'
+        for keyword in node.keywords:
+            literal_false = isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+            assert keyword.arg != 'shell' or literal_false, f'{where}:{node.lineno}: shell= must stay False'
+
+
+def check_app_settings():
+    """The app settings engine and stub the Podman packages vendor: present, no symlinks, the -I shebang, no shell,
+    strict JSON, and every reference manifest accepted by the engine's own validator."""
+    base = ROOT / APP_SETTINGS
+    missing = [name for name in APP_SETTINGS_FILES if not (base / name).is_file()]
+    assert not missing, f'Missing {APP_SETTINGS} files: {", ".join(missing)}'
+    for item in base.rglob('*'):
+        assert not item.is_symlink(), f'Symlink in {APP_SETTINGS}: {item.relative_to(ROOT)}'
+    sources = [base / 'woow_app_settings.py', base / 'settings-stub.py']
+    for path in sources:
+        assert path.read_bytes().startswith(manage.HELPER_SHEBANG), \
+            f'{path.relative_to(ROOT)} must start with "#!/usr/bin/python3 -I"'
+        no_shell(path)
+    json_strict(base / 'settings.schema.json')
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location('woow_app_settings', base / 'woow_app_settings.py')
+    engine = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(engine)
+    examples = sorted((base / 'examples').glob('*.settings.json'))
+    for path in examples:
+        try:
+            engine.validate_manifest(json_strict(path))
+        except engine.Refusal as error:
+            raise AssertionError(f'{path.relative_to(ROOT)} rejected by the engine ({error.code}): {error}') from None
+    return len(sources), len(examples)
 
 
 def parse_unit(text, where):
@@ -351,9 +388,11 @@ def check():
     modules = check_engine()
     units = check_units()
     templates = check_demo_catalog()
+    settings_sources, settings_manifests = check_app_settings()
     print(f'Source check passed: {count} asset references, manifest, local fonts, CSS, CSP and native source/bundle; '
           f'backup page (manifest, CSP, DOM sinks), {modules} engine sources (shebang, syntax, no shell), '
-          f'{units} scheduled-backup units, demo catalog with {templates} Quadlet templates.')
+          f'{units} scheduled-backup units, demo catalog with {templates} Quadlet templates; '
+          f'app settings: {settings_sources} sources (shebang, no shell), {settings_manifests} reference manifests.')
 
 
 if __name__ == '__main__':

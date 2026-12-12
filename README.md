@@ -56,6 +56,7 @@ Pi 套件為獨立部署。新部署與更新都必須明確選 `--mode cloudfla
 - [部署與 rootless Podman](docs/deployment.md)
 - [同一台主機的 WOOW／Apporo 雙入口：安裝、驗證、回退](parallel-ingress/README.md)
 - [服務管理與權限範圍](docs/services.md)
+- [Podman 套件的應用設定引擎（協定 v2）：套件如何採用、協定與安全規則](app-settings/README.md)
 - [備份與還原（管理者指南）](docs/backup.md)
 - [應用如何加入備份：目錄項目撰寫與審查](docs/backup/app-catalog.md)
 - [正式應用接入備份的評估](docs/backup/production-onboarding.md)

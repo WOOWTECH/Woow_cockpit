@@ -37,7 +37,7 @@ try{
    env.BACKUP_UI_SCREENSHOTS=join(evidence,brand,'backup');
   }
   console.log(`Testing installed ${brand} application controls, services and backup UI`);
-  for(const file of ['apps-catalog.mjs','apps-omnigent-settings.mjs','services-ui.mjs','backup-ui.mjs'])await run(process.execPath,[`tests/${file}`],env);
+  for(const file of ['apps-catalog.mjs','apps-omnigent-settings.mjs','apps-settings-v2.mjs','services-ui.mjs','backup-ui.mjs'])await run(process.execPath,[`tests/${file}`],env);
   await run(process.execPath,['tests/embedded-theme.mjs'],{PI_GATEWAY_BRAND_FILE:join(root,'etc/cockpit/branding/brand.json')});
  }
  // The two variants must call the very same privileged helpers.
