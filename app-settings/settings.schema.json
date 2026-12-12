@@ -189,14 +189,14 @@
           "type": "array",
           "maxItems": 128,
           "items": {"type": "string", "pattern": "^[A-Za-z0-9_*?]{1,128}$"},
-          "description": "env_list: fnmatch patterns of names the list may not set (the engine also refuses every field and companion env key, names already set outside the block, PATH, HOME and LD_*). Engine 2.0.5 also refuses a name that is one of these in canonical form: case ignored, the name split at '__' with the empty parts dropped (EMQX_dashboard____x__ is EMQX_DASHBOARD__X)."
+          "description": "env_list: fnmatch patterns of names the list may not set (the engine also refuses every field and companion env key, names already set outside the block, PATH, HOME and LD_*). Engine 2.0.5 also refuses a name that is one of these in canonical form: case ignored, the name split at '__' with the empty parts dropped (app_a____b__ is APP_A__B). A wildcard standing for a '__' separator or for a whole part between two (APP_A__*__B) matches as typed only."
         },
         "hocon_prefix": {
           "type": "string",
           "minLength": 2,
           "maxLength": 32,
           "pattern": "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$",
-          "description": "env_list (engine 2.0.5, optional): the prefix under which the app reads env names as HOCON config paths (EMQX: EMQX_, its HOCON_ENV_OVERRIDE_PREFIX). A name with this prefix is compared as a HOCON path: empty parts right after the prefix are dropped too, X and X__ are the same path, and the list may not set a parent or a part of a protected path (a deny pattern, a field or companion key, a key outside the block). Absent: only the canonical comparison applies, with no HOCON path rules. Engines before 2.0.5 refuse a manifest that has it (manifest-invalid)."
+          "description": "env_list (engine 2.0.5, optional): the prefix under which the app reads env names as HOCON config paths (its HOCON_ENV_OVERRIDE_PREFIX, e.g. APP_). A name with this prefix is compared as a HOCON path: empty parts right after the prefix are dropped too, X and X__ are the same path, and the list may not set a parent of a protected path. A deny pattern without wildcards protects that path and its parents, not the paths below it; X__* protects X, its subtree and its parents; a field or companion key or a key outside the block protects its path, its parents and the paths below it. Absent: only the canonical comparison applies, with no HOCON path rules. Engines before 2.0.5 refuse a manifest that has it (manifest-invalid)."
         },
         "max_items": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64},
         "companions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/companion"}}
