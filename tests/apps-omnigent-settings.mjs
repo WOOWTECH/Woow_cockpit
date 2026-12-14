@@ -65,6 +65,10 @@ try{
   await p.getByRole('button',{name:/Omnigent/}).click();await p.getByRole('button',{name:'設定',exact:true}).click();
   const section=p.getByRole('region',{name:'Omnigent 設定'});
   await section.getByText('「admin」目前使用這裡保存的密碼。').waitFor();
+  // The Podman package shares five fields with the HA add-on. env_vars is HA-only.
+  assert.deepEqual(await section.locator('label .field-key').allTextContents(),
+    ['admin_username','admin_password','base_url','mcp_public_base_url','features']);
+  assert.match(await section.locator('p.muted').first().innerText(),/Home Assistant 外掛另有環境變數（env_vars）/);
   assert.equal(await p.locator('#omnigent-admin-username').inputValue(),'admin');
   assert.equal(await p.locator('#omnigent-features').inputValue(),'usage_page,harness_install');
   assert.equal(await p.locator('#omnigent-admin-password').inputValue(),'');

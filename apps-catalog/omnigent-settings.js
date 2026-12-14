@@ -1,4 +1,4 @@
-/* Omnigent's own settings on its Settings tab: the options the WOOW Home Assistant add-on keeps on its
+/* Omnigent's Settings tab supports five options shared with the WOOW Home Assistant add-on's
    Configuration tab, read and applied by the app's Podman package (scripts/settings.py) through the service
    helper. A password typed here goes to the helper's stdin only; the page keeps it in memory until it is sent. */
 window.woowAppSettings = (() => {
@@ -266,7 +266,7 @@ window.woowAppSettings = (() => {
     const s = stateOf(app), section = s.section;
     if (!section?.isConnected) return;
     section.replaceChildren(el('h3', `Omnigent 設定（${owner(app)}）`),
-      el('p', '與 Home Assistant 外掛「設定」頁相同的項目。按「儲存並套用」後在背景套用，需要時會重新啟動 Omnigent。', 'muted'));
+      el('p', '這裡可設定管理員帳號與密碼、對外網址、MCP 對外網址及功能旗標。Home Assistant 外掛另有環境變數（env_vars）欄位，無法在這裡編輯。按「儲存並套用」後會在背景更新，必要時會重新啟動 Omnigent。', 'muted'));
     if (!s.data) {
       section.append(el('p', s.loading ? '正在讀取設定…' : s.error || '無法讀取設定。', s.loading ? 'muted' : 'bad'));
       if (!s.loading) section.append(button('重新讀取', 'action', () => load(app, ctx)));
