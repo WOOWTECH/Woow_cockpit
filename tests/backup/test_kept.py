@@ -586,7 +586,8 @@ class KeptClusterTests(AdapterKeptCase):
         argvs = self.owner.argvs()
         dumped = max(i for i, a in enumerate(argvs) if 'pg_dump' in a)
         stopped = argvs.index([SYSTEMCTL, '--user', 'stop', '--', 'woowbk-demo-db.service'])
-        exported = next(i for i, a in enumerate(argvs) if 'volume' in a and 'export' in a and 'woowbk-demo-pgdata' in a)
+        exported = next(i for i, a in enumerate(argvs) if 'packvol' in a
+                        and a[-1].endswith('/volumes/woowbk-demo-pgdata/_data'))
         self.assertLess(dumped, stopped, 'read while the database runs')
         self.assertLess(stopped, exported, 'the volume is exported only after the database stopped: a cold copy')
 
@@ -771,7 +772,7 @@ class ColdOdooKeptTests(AdapterKeptCase):
                 self.adapter.keep_cluster(self.work)
         self.assertIn('已停止匯入', caught.exception.message)
         self.assertFalse(self.adapter.kept_done)
-        self.assertNotIn('volume export', ' '.join(' '.join(a) for a in self.owner.argvs()))
+        self.assertFalse(any('packvol' in a for a in self.owner.argvs()))
 
     def test_put_back_failure_is_fatal_so_the_restore_can_roll_back_the_whole_volume(self):
         self.adapter.preflight(self.manifest(), mode='inplace')
