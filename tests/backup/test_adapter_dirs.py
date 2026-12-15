@@ -74,6 +74,8 @@ class DirOwner(FakeOwner):
         return super().dispatch(inner, data, stdout)
 
     def dir_helper(self, args, data, stdout):
+        if args[0] == 'packvol':  # named volumes remain the stateful fixture; host directories run real GNU tar
+            return self.out(0, self.volumes[Path(args[1]).parent.name], stdout)
         self.dir_ops.append(list(args))
         if self.dir_hook:
             self.dir_hook(args[0], args[1:])
@@ -146,7 +148,9 @@ class DirCase(AdapterCase):
 
 
 GOLDEN_DIR_BACKUP_TAIL = [
-    helper('relay', PODMAN, 'volume', 'export', 'woowbk-demo-files'),
+    [PODMAN, 'volume', 'inspect', '--format', '{{.Mountpoint}}', 'woowbk-demo-files'],
+    helper('relay', *UNSHARE, 'packvol',
+           '/home/appowner/.local/share/containers/storage/volumes/woowbk-demo-files/_data'),
     pack_call(HTML), pack_call(DATA),
     [PODMAN, 'secret', 'inspect', '--showsecret', '--format', '{{.SecretData}}', 'woowbk-demo-db-password'],
     [PODMAN, 'secret', 'inspect', '--showsecret', '--format', '{{.SecretData}}', 'woowbk-demo-app-key'],

@@ -1232,6 +1232,44 @@ class Plan:
         self.app, self.adapter, self.manifest, self.mode = app, adapter, manifest, mode
 
 
+def _vpn_source_snapshot(ctx, source, staging):
+    """Private, bounded snapshot used for every VPN source validation and read."""
+    source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    dest = Path(staging) / 'vpn-source-snapshot'
+    try:
+        before = os.fstat(source_fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise BackupError('invalid-request', 'VPN 還原來源不是一般檔案。')
+        needed = int(before.st_size) + int(ctx.paths.reserve_bytes)
+        free = int(ctx.storage.free_bytes())
+        if free < needed:
+            raise BackupError('insufficient-space', '空間不足以建立 VPN 來源驗證複本，未做任何變更。',
+                              required=needed, free=free)
+        out_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            remaining = before.st_size
+            while remaining:
+                chunk = os.read(source_fd, min(1024 * 1024, remaining))
+                if not chunk:
+                    raise BackupError('corrupt-archive', 'VPN 來源複製時縮短，未做任何變更。')
+                view = memoryview(chunk)
+                while view:
+                    count = os.write(out_fd, view)
+                    view = view[count:]
+                remaining -= len(chunk)
+            after = os.fstat(source_fd)
+            if (os.read(source_fd, 1) or
+                    (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                raise BackupError('corrupt-archive', 'VPN 來源複製時改變，未做任何變更。')
+            os.fsync(out_fd)
+        finally:
+            os.close(out_fd)
+    finally:
+        os.close(source_fd)
+    return dest
+
+
 def run_restore(ctx, params):
     ctx.cancellable(True)
     ctx.phase('prepare')
@@ -1249,7 +1287,14 @@ def run_restore(ctx, params):
         raise BackupError('invalid-request', '這份上傳的備份沒有加密，內容無法驗證來源與完整性；'
                                              '需要另外確認信任這個檔案才能還原。', field='accept_unauthenticated')
     # Safety backups follow the device setting 預設加密備份 (read once for the whole job).
-    encrypt_safety = ctx.encrypt_by_default()
+    strict_safety = params.get('require_encrypted_safety') is True
+    if strict_safety and (params.get('allow_no_safety') or len(apps) != 1):
+        raise BackupError('invalid-request', 'Strict safety requires one app and cannot be skipped.')
+    encrypt_safety = strict_safety or ctx.encrypt_by_default()
+    from . import vpn_safety_scope
+    vpn_strict = strict_safety and len(apps) == 1 and apps[0].id in vpn_safety_scope.SCOPES
+    ctx.vpn_source_sha256 = None
+    ctx.vpn_source_path = None
     ctx.storage.ensure_layout()
     staging = Path(ctx.storage.staging_dir(ctx.job_id))
     # changed: a destructive step started; fresh_apps: deployed from templates; safety_skipped: in-place apps
@@ -1266,12 +1311,25 @@ def run_restore(ctx, params):
     kept_info = {}  # {app id: kept.Kept}: the copies of whole database services this restore kept (S4)
     pending = None  # the pre-restore copy (pending/<job>/) until it is packaged into the safety backup
     try:
+        if vpn_strict:
+            path = _vpn_source_snapshot(ctx, path, staging)
+            ctx.vpn_source_path = path
+            ctx.vpn_source_sha256 = util.sha256_file(path)
+            expected_sha256 = meta.get("sha256")
+            if not isinstance(expected_sha256, str) or expected_sha256 != ctx.vpn_source_sha256:
+                raise BackupError("corrupt-archive", "VPN source digest mismatch.")
+            header = ctx.archive.read_header(path)
+            _require_key(ctx, header)
+            if _unauthenticated(meta, header) and params.get('accept_unauthenticated') is not True:
+                raise BackupError('invalid-request', 'VPN 還原來源未經驗證。', field='accept_unauthenticated')
         ctx.phase('decrypt')
         extract_dir = _private_dir(staging / 'extract')
         # Only the selected apps: a format 2 backup reads (and decrypts) no other app's archive.
         manifest = ctx.archive.extract_archive(path, ctx.identities(), extract_dir,
                                                progress=ctx.byte_progress('解密並驗證'),
                                                apps=[app.id for app in apps])
+        if vpn_strict and util.sha256_file(path) != ctx.vpn_source_sha256:
+            raise BackupError('corrupt-archive', 'VPN 還原來源在驗證期間改變，未做任何變更。')
         ctx.log(f'備份 {backup_id} 已解密並通過完整驗證')
 
         ctx.phase('preflight')
@@ -1284,6 +1342,15 @@ def run_restore(ctx, params):
             kept_copies.check_space(ctx, plans)  # S4: before anything stops, there must be room for the kept copy of a database service
         device_key = ctx.keys.device_key()
         inplace = [plan for plan in plans if plan.mode == 'inplace']
+        if any(plan.app.id in vpn_safety_scope.SCOPES for plan in inplace) and not strict_safety:
+            raise BackupError('invalid-request', 'VPN 原位還原必須使用加密安全備份。')
+        if strict_safety and (len(plans) != 1 or len(inplace) != 1):
+            raise BackupError('invalid-request', 'Strict safety requires an in-place restore.')
+        if strict_safety and inplace:
+            from . import vpn_safety_scope
+            if inplace[0].app.id in vpn_safety_scope.SCOPES:
+                vpn_safety_scope.check_writer_scope(inplace[0].app)
+                vpn_safety_scope.check_initial_writer_state(inplace[0].adapter)
         if inplace and encrypt_safety and device_key is None:
             raise BackupError('no-device-key', '原位還原需要這台設備的加密金鑰來建立還原前備份，請先完成金鑰設定。')
         ctx.checkpoint()
@@ -1336,6 +1403,10 @@ def run_restore(ctx, params):
                 label = '原位還原' if plan.mode == 'inplace' else '全新部署'
                 ctx.log(f'還原應用「{plan.app.name}」（{label}）')
                 info = handover.get(plan.app.id)
+                if vpn_strict:
+                    if pending is None or pending.get('vpn_handover') is None:
+                        raise BackupError('job-failed', 'VPN 還原缺少安全交接，未做任何變更。')
+                    pending['vpn_handover'].consume(plan.adapter, Path(staging) / 'vpn-safety-handover')
                 take_over = getattr(plan.adapter, 'take_over', None)
                 if info and take_over is not None:
                     take_over(info.get('units') or [], info.get('first_stop'))
@@ -1425,7 +1496,7 @@ def run_restore(ctx, params):
                     if not _packaged_meanwhile(ctx, pending, result):
                         _keep_pending(ctx, pending, result, '作業被要求停止', finished=True)
         # Only after a successful restore, and never the backups this restore depends on (review SEC-2, CR-02).
-        if inplace:
+        if inplace and not strict_safety:
             prune_safety(ctx, [plan.app.id for plan in inplace], exclude={backup_id, result['safety_backup_id']})
         ctx.log('還原完成')
         return result
@@ -1598,7 +1669,8 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
     source_is_safety = meta.get('type') == 'safety'
     # Recovering *to* a pre-restore backup, or the user explicitly accepted it (review CR-16): the current state is
     # the broken one being replaced.
-    allowed = source_is_safety or bool(params.get('allow_no_safety'))
+    strict_safety = params.get('require_encrypted_safety') is True
+    allowed = not strict_safety and (source_is_safety or bool(params.get('allow_no_safety')))
     fresh = any(plan.mode == 'fresh' for plan in plans)
     regained = _regained_bytes(manifest, inplace)
     extracted = sum(int(e.get('size') or 0) for e in manifest.get('entries') or [] if isinstance(e, dict))
@@ -1618,6 +1690,22 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                 f'{human(running_reserve(ctx))}），在停機期間封裝約需 {human(required, up=True)}。')
         return min(after, required), None  # the smaller amount is what must be freed (review 2026-11-14)
     folder = None
+    vpn_stage = 'capture'
+    vpn_strict = strict_safety and len(inplace) == 1
+    if vpn_strict:
+        from . import vpn_safety_scope
+        vpn_strict = inplace[0].app.id in vpn_safety_scope.SCOPES
+    def vpn_failure_receipt():
+        if vpn_strict:
+            # Job records survive staging cleanup; never include file content,
+            # secret-derived fingerprints or exception text in this receipt.
+            try:
+                ctx.reporter.set_partial(vpn_safety_failure={
+                    'job_id': ctx.job_id, 'source_backup_id': backup_id,
+                    'stage': vpn_stage, 'safety_backup_id': result.get('safety_backup_id')})
+            except Exception:  # cleanup of private staging must still run
+                ctx.log('警告：無法保存 VPN 還原前備份失敗收據。')
+
     try:
         folder = Path(ctx.storage.pending_dir(ctx.job_id))
         data = folder / PENDING_DATA
@@ -1627,14 +1715,31 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                                backup_type='safety', key=key, phases=False, start_databases=True, keep_stopped=True,
                                defer_package=True, space=space)
         handover.update(staged.get('handover') or {})
+        if vpn_strict:
+            vpn_safety_scope.check_stopped_handover(inplace[0].app, handover)
+        # The reviewed VPN pilot must never silently discard a changed or
+        # missing volume digest, credential or configuration from its safety.
+        if strict_safety:
+            from . import vpn_safety_scope
+            if len(inplace) == 1 and inplace[0].app.id in vpn_safety_scope.SCOPES:
+                manifests = staged.get('manifest_apps') or []
+                if len(manifests) != 1:
+                    raise BackupError('job-failed', 'VPN safety manifest is incomplete.')
+                vpn_safety_scope.check_capture(inplace[0].app, manifests[0], staged['entries'])
         # Flushed and recorded before anything changes. A failure here counts as no copy at all: the fallbacks below
         # apply, as they did to a safety backup that could not be written or verified (review).
         pending = _save_pending(ctx, folder, data, staged, backup_id=backup_id, note=note, key=key)
+        if vpn_strict:
+            pending['vpn_compare_after_package'] = True
     except BackupError as error:
+        vpn_failure_receipt()
         if folder is not None:
             _remove_tree(folder)  # a partial copy of data that has not changed
         if not allowed:
             result['safety_failed'] = True
+            if strict_safety:
+                raise BackupError('job-failed', f'無法建立或驗證加密還原前備份，未做任何變更：{error.message}',
+                                  original=error.code) from None
             raise BackupError('job-failed', f'無法建立還原前備份，未做任何變更：{error.message}'
                                             '若應用因先前的還原中斷或失敗而無法執行，請改為還原最近的「還原前備份」；'
                                             '沒有可用的還原前備份時，可選擇不建立還原前備份直接還原（失敗時無法自動回復）。',
@@ -1645,6 +1750,7 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
         result['safety_skipped'] = True
         return None
     except BaseException:
+        vpn_failure_receipt()
         if folder is not None:
             _remove_tree(folder)
         raise
@@ -1666,28 +1772,43 @@ def _take_safety_copy(ctx, inplace, backup_id, meta, params, key, result, handov
                          f'備份中的資料庫比目前的大（至少多約 {human(growth)}）') +
                         '，應用恢復後的空間可能不足以封裝還原前備份，改在停機期間封裝。')
                 mode['downtime'] = True
+        if strict_safety:
+            mode['downtime'] = True
         if mode.get('downtime'):
             try:
+                vpn_stage = 'package'
                 _package_in_downtime(ctx, pending, result, staging, extracted)
+                if vpn_strict:
+                    vpn_stage = 'compare'
+                    vpn_safety_scope.verify_stopped_after_package(
+                        inplace[0].adapter, pending['record']['manifest_apps'][0], pending['entries'],
+                        Path(staging) / 'vpn-safety-compare')
+                    from .vpn_native_handover import NativeVpnHandover
+                    pending['vpn_handover'] = NativeVpnHandover(ctx, inplace[0].app, backup_id, pending)
             except (BackupError, OSError) as error:
                 short = (isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
                          or isinstance(error, BackupError) and error.code == 'insufficient-space')
-                if not short and (not allowed or not isinstance(error, BackupError)):
+                if strict_safety or (not short and (not allowed or not isinstance(error, BackupError))):
                     raise  # writing or verifying failed: a safety backup that could not be made, as before
                 # Short of space, or restoring without a safety backup is accepted: the copy is complete, so it is
                 # packaged after the restore instead and stays for a rollback meanwhile.
                 text = error.message.rstrip('。') if isinstance(error, BackupError) else '磁碟空間不足'
                 ctx.log(f'無法在停機期間封裝還原前備份（{text}），改在應用恢復後封裝。')
     except BackupError as error:
+        vpn_failure_receipt()
         _remove_tree(folder)
         if error is floor_error:
             raise
         result['safety_failed'] = True
+        if strict_safety:
+            raise BackupError('job-failed', f'無法建立或驗證加密還原前備份，未做任何變更：{error.message}',
+                              original=error.code) from None
         raise BackupError('job-failed', f'無法建立還原前備份，未做任何變更：{error.message}'
                                         '若應用因先前的還原中斷或失敗而無法執行，請改為還原最近的「還原前備份」；'
                                         '沒有可用的還原前備份時，可選擇不建立還原前備份直接還原（失敗時無法自動回復）。',
                           original=error.code) from None
     except BaseException:
+        vpn_failure_receipt()
         _remove_tree(folder)
         raise
     ctx.complete('safety')
@@ -1787,13 +1908,15 @@ def _package_in_downtime(ctx, pending, result, staging, extracted):
     # Deleting the copy frees its size: the extraction fits when the free space then, with the failed restore's
     # extracted archive deleted first, holds the copy and the device reserve (review 2026-11-14, as 2026.11.14.1's
     # check, which ran with the copy gone).
-    if int(ctx.storage.free_bytes()) + plain + int(extracted) >= plain + int(ctx.paths.reserve_bytes):
+    if not pending.get('vpn_compare_after_package') and int(ctx.storage.free_bytes()) + plain + int(extracted) >= plain + int(ctx.paths.reserve_bytes):
         pending['removed'] = True  # also when the deletion fails half-way: the rollback extracts the safety backup
         try:
             ctx.storage.remove_pending(ctx.job_id)  # a termination signal here stops the job: nothing changed yet
         except Exception:  # noqa: BLE001 - what is left of the unflagged copy is the recovery sweep's
             ctx.log(f'警告：無法完整刪除已封裝的還原前資料 {pending["dir"]}，剩下的部分會由系統稍後清除；'
                     '還原失敗時，自動回復會解開還原前備份。')
+    elif pending.get('vpn_compare_after_package'):
+        ctx.log('保留還原前資料，供封裝後核對停寫狀態。')
     else:
         ctx.log('空間不足以在還原失敗時解開還原前備份，保留還原前資料供自動回復使用。')
     return info['backup_id']

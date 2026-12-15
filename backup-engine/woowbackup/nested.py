@@ -44,6 +44,7 @@ rebuilt index never carries the archive's name: it names the image `local_name(r
 the load moves.
 """
 import contextlib
+import io
 import hashlib
 import json
 import os
@@ -387,6 +388,25 @@ def volume_root(path, ids=None):
                 return int(member.uid), int(member.gid), member.mode & 0o7777
             return None
     return None
+
+
+def vpn_root_metadata(path, ids=None):
+    """Validated root metadata and a root-only canonical tar; no child reaches the extractor."""
+    policy = _VolumePolicy(ids, VOLUME)
+    with _open(path, VOLUME, 'r|') as source:
+        for member in _members(source, VOLUME, MAX_VOLUME_MEMBERS):
+            name, kind, link = policy.admit(member)
+            if name != '.' or kind != 'dir':
+                raise _bad(VOLUME, 'VPN volume root entry missing')
+            clean = _volume_info(member, name, kind, link)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w', format=tarfile.PAX_FORMAT) as out:
+                out.addfile(clean)
+            metadata = (clean.uid, clean.gid, clean.mode,
+                        clean.pax_headers.get('mtime', str(clean.mtime)),
+                        tuple(sorted((k, v) for k, v in clean.pax_headers.items() if k.startswith(KEEP_PAX))))
+            return metadata, buf.getvalue()
+    raise _bad(VOLUME, 'VPN volume root entry missing')
 
 
 def max_owner_ids(path, what=VOLUME):
