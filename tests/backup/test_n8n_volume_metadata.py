@@ -36,7 +36,11 @@ class Local:
     def __init__(self, home):
         self.home, self.uid = str(home), os.getuid()
         self.mount = home / '.local/share/containers/storage/volumes' / NAME / '_data'
-        self.mount.mkdir(parents=True)
+        # Keep every parent private even when the caller uses umask 0002.
+        parent = Path(home)
+        for part in self.mount.relative_to(parent).parts:
+            parent = parent / part
+            parent.mkdir(mode=0o700)
         self.mount.chmod(0o750)
         os.utime(self.mount, ns=(NS, NS))
         self.data = sample()
