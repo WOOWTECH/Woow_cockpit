@@ -727,6 +727,56 @@ def op_digest(rel, flags, patterns):
     if is_mount(pfd, name):
         die('mount', name)
     digest_tree(os.open(name, DIRFLAGS, dir_fd=pfd), flags, patterns)
+def op_volroot(owner, name, path, *apply):
+    # Only local named volumes in the verified rootless owner's default storage.
+    home = os.environ['HOME']
+    if not owner.isdigit() or int(owner) == 0 or not home.startswith('/') or not SEG.fullmatch(name) or name.startswith('.'):
+        die('bad-path')
+    if os.geteuid() == 0:
+        with open('/proc/self/uid_map') as mapping:
+            if mapping.readline().split() != ['0', owner, '1']:
+                die('bad-path')
+    elif os.geteuid() != int(owner):
+        die('bad-path')
+    rel = '.local/share/containers/storage/volumes/' + name + '/_data'
+    if path != home + '/' + rel or len(path) > 4096:
+        die('bad-path')
+    fd = os.open('/', DIRFLAGS)
+    for part in home[1:].split('/'):
+        if part in ('', '.', '..'):
+            die('bad-path')
+        child = os.open(part, DIRFLAGS, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    key = mount_key(fd)
+    if key[1] is None:
+        die('mount')
+    for part in rel.split('/'):
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            die('bad-path')
+        child = os.open(part, DIRFLAGS, dir_fd=fd)
+        os.close(fd)
+        fd = child
+        if mount_key(fd) != key:
+            die('mount')
+    st = os.fstat(fd)
+    if st.st_uid == 65534 or st.st_gid == 65534 or (os.geteuid() and st.st_uid != os.geteuid()):
+        die('bad-path')
+    if apply:
+        if len(apply) not in (5, 6) or not all(a.isdecimal() for a in apply):
+            die('bad-command')
+        dev, ino, uid, gid, mode, *ns = map(int, apply)
+        if (dev, ino) != (st.st_dev, st.st_ino) or mode > 0o777 or (ns and ns[0] >= 2**63):
+            die('changed')
+        if (uid, gid) != (st.st_uid, st.st_gid):
+            os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+        if ns:
+            os.utime(fd, ns=(st.st_atime_ns, ns[0]))
+        st = os.fstat(fd)
+    print(json.dumps([st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_mtime_ns,
+                      st.st_dev, st.st_ino, st.st_ctime_ns]))
 def op_digestvol(path, flags, patterns):
     if not path.startswith('/') or os.path.normpath(path) != path or len(path) > 4096:
         die('bad-path')
@@ -754,6 +804,8 @@ def main():
             op_state(args[0], args[1:])
         elif op == 'digest' and len(args) >= 2:
             op_digest(args[0], args[1], args[2:])
+        elif op == 'volroot' and len(args) in (3, 8, 9):
+            op_volroot(*args)
         elif op == 'digestvol' and len(args) >= 2:
             op_digestvol(args[0], args[1], args[2:])
         else:

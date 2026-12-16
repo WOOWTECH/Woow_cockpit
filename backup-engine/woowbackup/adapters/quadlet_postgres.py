@@ -56,6 +56,7 @@ from ..errors import BackupError
 from ..haissues import Issue
 from ..podman import DEVNULL, SUBID_MAX_NEED, CommandError, stderr_tail
 from .base import PAUSED_PREFIX, Adapter
+from . import named_root
 
 QUADLET_DIR = '.config/containers/systemd'
 # Issues the restore check of this adapter raises (haissues, CONTRACT section 7): lines of the ONE confirmation of an HA
@@ -935,6 +936,8 @@ class QuadletPostgresAdapter(Adapter):
         report = self._nested_checked.get(key)
         if report is None:
             report = nested.check_volume(path, ids=self.owner_ids())
+            if named_root.tracked(self.app, name):
+                named_root.archived(path, self.owner_ids())
             self._nested_checked[key] = report
             for note in report.warnings(name):
                 if note not in self.warnings:
@@ -1099,7 +1102,8 @@ class QuadletPostgresAdapter(Adapter):
             except (IndexError, ValueError):
                 raise BackupError('job-failed', f'無法估算資料卷 {name} 的大小。', app=self.app.id) from None
         apparent, members = values
-        return apparent + TAR_OVERHEAD * members + 2 * 512
+        return (apparent + TAR_OVERHEAD * members + 2 * 512
+                + (named_root.HEADER_SIZE if named_root.tracked(self.app, name) else 0))
 
     # ----------------------------------------------------------------- host directories
     def _dir_token(self, rollback=False):
@@ -2471,11 +2475,23 @@ class QuadletPostgresAdapter(Adapter):
     def _export_volume(self, name, staging):
         dest = staging / 'volumes' / f'{name}.tar'
         self.log(f'匯出資料卷 {name}')
+        tracked = named_root.tracked(self.app, name)
+        mount = self._volume_mountpoint(name)
+        before = named_root.inspect(self.runner, name, mount) if tracked else None
         with _create(dest) as handle:
-            self.runner.volume_pack(self._volume_mountpoint(name), stdout=handle, timeout=EXPORT_TIMEOUT,
-                                    max_output=self._output_budget(staging))
+            sink = named_root.RootWriter(handle, before) if tracked else handle
+            budget = self._output_budget(staging)
+            if tracked and budget is not None:
+                budget = max(0, budget - named_root.HEADER_SIZE)
+            self.runner.volume_pack(mount, stdout=sink, timeout=EXPORT_TIMEOUT, max_output=budget)
+            if tracked:
+                sink.finish()
+                if named_root.inspect(self.runner, name, self._volume_mountpoint(name)) != before:
+                    raise BackupError('job-failed', '匯出期間資料卷根目錄已變動。', app=self.app.id)
             handle.flush()
             os.fsync(handle.fileno())
+        if tracked and named_root.archived(dest, self.owner_ids()) != before[:4]:
+            raise BackupError('job-failed', '資料卷封存根目錄與來源不符。', app=self.app.id)
         if dest.stat().st_size < 1024:
             raise BackupError('job-failed', f'資料卷 {name} 匯出結果不完整。', app=self.app.id)
         return {'name': name, 'file': dest}
@@ -4095,15 +4111,24 @@ class QuadletPostgresAdapter(Adapter):
 
     def _recreate_volume(self, name, path):
         ids = self.owner_ids()
+        tracked = named_root.tracked(self.app, name)
+        archived = named_root.archived(path, ids) if tracked else None
         # The top directory as it is now (None when the volume does not exist): kept when the archive has no entry
         # for it (`podman volume export` writes none), see _apply_volume_root.
         current = self._volume_root_stat(name)
         self.runner.podman('volume', 'rm', '-f', name, timeout=STOP_TIMEOUT)
         self.runner.podman('volume', 'create', name, timeout=SHORT_TIMEOUT)
+        if tracked:
+            target = named_root.inspect(self.runner, name, self._volume_mountpoint(name))
         # podman only ever reads a canonical tar of the validated members (review finding SEC-1).
         with nested.pipe_from(lambda out: nested.stream_volume(path, out, ids)) as feed:
             self.runner.podman('volume', 'import', name, '-', input=feed, timeout=EXPORT_TIMEOUT)
-        self._apply_volume_root(name, nested.volume_root(path, ids) or current)
+        if tracked:
+            if archived or current:
+                named_root.inspect(self.runner, name, self._volume_mountpoint(name),
+                                   apply=archived or current, target=target)
+        else:
+            self._apply_volume_root(name, nested.volume_root(path, ids) or current)
         self.log(f'已重建資料卷 {name}')
 
     def _volume_mountpoint(self, name):
@@ -4116,7 +4141,12 @@ class QuadletPostgresAdapter(Adapter):
     def _volume_root_stat(self, name):
         """(uid, gid, mode) of an existing volume's top directory inside the owner's user namespace; None when the
         volume does not exist."""
-        if self.runner.podman('volume', 'exists', name, check=False, timeout=SHORT_TIMEOUT).returncode != 0:
+        status = self.runner.podman('volume', 'exists', name, check=False, timeout=SHORT_TIMEOUT).returncode
+        if named_root.tracked(self.app, name) and status != 1:
+            if status != 0:
+                raise BackupError('job-failed', '無法確認原資料卷。')
+            return named_root.inspect(self.runner, name, self._volume_mountpoint(name))[:3]
+        if status != 0:
             return None
         out = (self.runner.podman('unshare', 'stat', '-c', '%u %g %a', '--', self._volume_mountpoint(name),
                                   timeout=SHORT_TIMEOUT, max_output=SMALL_OUTPUT).stdout or b'').decode('ascii',
