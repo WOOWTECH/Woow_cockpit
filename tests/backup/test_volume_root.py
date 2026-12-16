@@ -1,6 +1,7 @@
 """The restore applies a volume tar's top-directory entry itself (Podman 6.1.1 ignores it on `volume import` and no
 longer chowns the imported volume at the first mount; probe n8n-volume-probe on an ARM64 test machine, 2026-11-23)."""
 import io
+import json
 import tarfile
 import tempfile
 import time
@@ -35,13 +36,21 @@ def volume_tar(path, *, root=(1000, 1000, 0o755), first_file=False):
 
 class Runner:
     def __init__(self, mount=MOUNT, existing=None):
+        self.uid = 1013
         self.argvs = []
         self.mount = mount
         self.existing = existing   # (uid, gid, mode) of the volume being replaced; None = no such volume
 
     def podman(self, *args, input=None, stdout=None, timeout=None, max_output=None, check=True, abort=None):
         args = [str(a) for a in args]
+        if args[:5] == ['unshare', podman.PYTHON, '-I', '-c', podman.DIR_HELPER]:
+            args = ['unshare', *args[5:]]
         self.argvs.append(args)
+        if args[:2] == ['unshare', 'volroot']:
+            state = [*(self.existing or (0, 0, 0o755)), 100, 11, 22, 33]
+            if len(args) > 5:
+                state[:len(args) - 7] = map(int, args[7:])
+            return podman.Result(0, json.dumps(state).encode(), b'')
         if args[:2] == ['unshare', 'cat']:
             return podman.Result(0, IDS.encode(), b'')
         if args[:2] == ['volume', 'import']:
@@ -91,10 +100,11 @@ class VolumeRootTest(unittest.TestCase):
         self.assertEqual(tail, [
             ['volume', 'exists', 'n8n_n8n_data'],
             ['volume', 'rm', '-f', 'n8n_n8n_data'], ['volume', 'create', 'n8n_n8n_data'],
+            ['volume', 'inspect', '--format', '{{.Mountpoint}}', 'n8n_n8n_data'],
+            ['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT],
             ['volume', 'import', 'n8n_n8n_data', '-'],
             ['volume', 'inspect', '--format', '{{.Mountpoint}}', 'n8n_n8n_data'],
-            ['unshare', 'chown', '--no-dereference', '1000:1000', '--', MOUNT],
-            ['unshare', 'chmod', '0750', '--', MOUNT]])
+            ['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT, '11', '22', '1000', '1000', '488', '1000000000']])
 
     def test_tar_without_root_entry_and_no_volume_leaves_the_directory_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +112,8 @@ class VolumeRootTest(unittest.TestCase):
             volume_tar(path, root=None)
             runner = Runner()
             adapter(runner)._recreate_volume('n8n_n8n_data', path)
-        self.assertFalse([a for a in runner.argvs if a[:2] in (['unshare', 'chown'], ['unshare', 'chmod'])])
+        self.assertFalse([a for a in runner.argvs if a[:2] in (['unshare', 'chown'], ['unshare', 'chmod'])
+                          or (a[:2] == ['unshare', 'volroot'] and len(a) > 5)])
 
     def test_export_without_root_entry_keeps_the_replaced_volumes_top_directory(self):
         """`podman volume export` (6.1.1) writes no '.' entry: a rollback or ordinary restore keeps the owner and mode
@@ -115,12 +126,13 @@ class VolumeRootTest(unittest.TestCase):
         tail = [a for a in runner.argvs if a[:2] != ['unshare', 'cat']]
         self.assertEqual(tail, [
             ['volume', 'exists', 'n8n_n8n_data'], ['volume', 'inspect', '--format', '{{.Mountpoint}}', 'n8n_n8n_data'],
-            ['unshare', 'stat', '-c', '%u %g %a', '--', MOUNT],
+            ['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT],
             ['volume', 'rm', '-f', 'n8n_n8n_data'], ['volume', 'create', 'n8n_n8n_data'],
+            ['volume', 'inspect', '--format', '{{.Mountpoint}}', 'n8n_n8n_data'],
+            ['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT],
             ['volume', 'import', 'n8n_n8n_data', '-'],
             ['volume', 'inspect', '--format', '{{.Mountpoint}}', 'n8n_n8n_data'],
-            ['unshare', 'chown', '--no-dereference', '1000:1000', '--', MOUNT],
-            ['unshare', 'chmod', '0700', '--', MOUNT]])
+            ['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT, '11', '22', '1000', '1000', '448']])
 
     def test_archive_entry_wins_over_the_replaced_volume(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +140,8 @@ class VolumeRootTest(unittest.TestCase):
             volume_tar(path, root=(1000, 1000, 0o755))
             runner = Runner(existing=(0, 0, 0o755))
             adapter(runner)._recreate_volume('n8n_n8n_data', path)
-        self.assertIn(['unshare', 'chown', '--no-dereference', '1000:1000', '--', MOUNT], runner.argvs)
+        self.assertIn(['unshare', 'volroot', '1013', 'n8n_n8n_data', MOUNT, '11', '22',
+                       '1000', '1000', '493', '1000000000'], runner.argvs)
 
     def test_unusable_mountpoint_stops_the_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,7 +150,7 @@ class VolumeRootTest(unittest.TestCase):
             runner = Runner(mount='relative/path')
             with self.assertRaises(BackupError):
                 adapter(runner)._recreate_volume('n8n_n8n_data', path)
-        self.assertFalse([a for a in runner.argvs if a[:2] == ['unshare', 'chown']])
+        self.assertFalse([a for a in runner.argvs if a[:2] in (['unshare', 'chown'], ['unshare', 'volroot'])])
 
 
 if __name__ == '__main__':

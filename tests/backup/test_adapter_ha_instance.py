@@ -14,7 +14,7 @@ from woowbackup import catalog, flows, haimport, podman, ha_instance_access as a
 from woowbackup.adapters import quadlet_postgres as qp
 from woowbackup.errors import BackupError
 
-from .test_adapter import PODMAN, VOLUME_TAR, extract_entries
+from .test_adapter import FILES_MOUNT, PODMAN, VOLUME_TAR, extract_entries
 from .test_flows import FakeArchive, FakeKeys, FakeReporter, FakeStorage, HOST, ha_registry_row
 from .test_strengthen import StrengthCase, StrengthOwner, dump_of
 from .test_catalog import lookup as user_lookup
@@ -50,6 +50,8 @@ class InstanceOwner(StrengthOwner):
         self.extension_controls = [['pgstattuple', '1.5', None, None]]
         self.preseeded = []
         self.toc_files = {}
+        # volroot reports uid, gid, mode, mtime_ns, device, inode and ctime_ns.
+        self.files_root = [0, 0, 0o755, 1_000_000_123, 11, 22, 33]
 
     def access(self, database):
         info = self.instance[database]
@@ -131,6 +133,19 @@ class InstanceOwner(StrengthOwner):
         return super().psql_file(database, sql, stdout)
 
     def podman(self, args, data, stdout):
+        if args[:6] == ['unshare', podman.PYTHON, '-I', '-c', podman.DIR_HELPER, 'volroot']:
+            assert args[6:9] == [str(user_lookup('appowner').pw_uid), 'woowbk-demo-files', FILES_MOUNT]
+            assert 'woowbk-demo-files' in self.volumes
+            apply = args[9:]
+            if apply:
+                assert len(apply) in (5, 6) and all(a.isdecimal() for a in apply)
+                dev, ino, uid, gid, mode, *ns = map(int, apply)
+                assert [dev, ino] == self.files_root[4:6] and mode <= 0o777 and (not ns or ns[0] < 2**63)
+                self.files_root[:3] = [uid, gid, mode]
+                if ns:
+                    self.files_root[3] = ns[0]
+                self.files_root[6] += 1
+            return self.json(self.files_root, stdout)
         if args[0] == 'exec':
             if 'pg_dumpall' in args:
                 text = ''.join(f"CREATE ROLE {n};\nALTER ROLE {n} WITH "
@@ -186,7 +201,10 @@ class InstanceOwner(StrengthOwner):
                     self.instance[name.decode()]['data'] = b'partial import'
                     return podman.Result(1, b'', b'injected import failure')
                 return podman.Result(0, b'', b'')
-        return super().podman(args, data, stdout)
+        result = super().podman(args, data, stdout)
+        if args == ['volume', 'create', 'woowbk-demo-files'] and result.returncode == 0:
+            self.files_root = [0, 0, 0o755, 0, 11, self.files_root[5] + 1, 0]
+        return result
 
 
 def conversion_adapter(app, pg, database, major=16):
