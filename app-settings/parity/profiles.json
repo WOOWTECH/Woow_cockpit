@@ -1,0 +1,787 @@
+{
+  "pi-agent": {
+    "ha": {
+      "timezone": {
+        "label": "時區",
+        "type": "text",
+        "default": "Asia/Taipei"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ]
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "when": "install",
+        "required": true
+      }
+    }
+  },
+  "emqx": {
+    "ha": {
+      "ngrok_enabled": {
+        "label": "對外開放 MQTT（ngrok）",
+        "type": "boolean",
+        "default": false
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password"
+      },
+      "ngrok_tcp_addr": {
+        "label": "ngrok 保留位址（選填）",
+        "type": "text",
+        "default": ""
+      }
+    },
+    "podman": {
+      "ngrok_enabled": {
+        "label": "對外開放 MQTT（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "when": "install"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "when": "install"
+      },
+      "ngrok_remote_addr": {
+        "label": "ngrok 保留位址（選填）",
+        "type": "text",
+        "default": "",
+        "when": "install"
+      }
+    }
+  },
+  "n8n": {
+    "ha": {
+      "GENERIC_TIMEZONE": {
+        "label": "時區",
+        "type": "text",
+        "default": "America/New_York"
+      },
+      "N8N_LOG_LEVEL": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ]
+      },
+      "smtp_host": {
+        "label": "SMTP 主機",
+        "type": "text",
+        "default": ""
+      },
+      "smtp_port": {
+        "label": "SMTP 連接埠",
+        "type": "number",
+        "default": 465
+      },
+      "smtp_ssl": {
+        "label": "SMTP 使用 SSL",
+        "type": "boolean",
+        "default": true
+      },
+      "smtp_user": {
+        "label": "SMTP 帳號",
+        "type": "text",
+        "default": ""
+      },
+      "smtp_password": {
+        "label": "SMTP 密碼",
+        "type": "password"
+      },
+      "smtp_sender": {
+        "label": "寄件者",
+        "type": "text",
+        "default": ""
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "when": "runtime",
+        "required": true
+      },
+      "smtp_host": {
+        "label": "SMTP 主機",
+        "type": "text",
+        "default": "",
+        "when": "runtime"
+      },
+      "smtp_port": {
+        "label": "SMTP 連接埠",
+        "type": "number",
+        "default": 465,
+        "when": "runtime"
+      },
+      "smtp_ssl": {
+        "label": "SMTP 使用 SSL",
+        "type": "boolean",
+        "default": true,
+        "when": "runtime"
+      },
+      "smtp_user": {
+        "label": "SMTP 帳號",
+        "type": "text",
+        "default": "",
+        "when": "runtime"
+      },
+      "smtp_password": {
+        "label": "SMTP 密碼",
+        "type": "password",
+        "when": "runtime"
+      },
+      "smtp_sender": {
+        "label": "寄件者",
+        "type": "text",
+        "default": "",
+        "when": "runtime"
+      }
+    }
+  },
+  "nextcloud": {
+    "ha": {
+      "PHP_MEMORY_LIMIT": {
+        "label": "PHP 記憶體上限",
+        "type": "select",
+        "default": "1G",
+        "options": [
+          "512M",
+          "1G",
+          "2G"
+        ]
+      },
+      "DEFAULT_PHONE_REGION": {
+        "label": "預設電話地區",
+        "type": "text",
+        "default": "TW"
+      }
+    },
+    "podman": {
+      "php_memory_limit": {
+        "label": "PHP 記憶體上限",
+        "type": "select",
+        "default": "512M",
+        "options": [
+          "512M",
+          "1G",
+          "2G"
+        ],
+        "when": "runtime",
+        "required": true
+      },
+      "default_phone_region": {
+        "label": "預設電話地區",
+        "type": "text",
+        "when": "runtime"
+      }
+    }
+  },
+  "odoo": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "info",
+          "debug",
+          "warn",
+          "error",
+          "critical"
+        ]
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "info",
+          "warn",
+          "error",
+          "critical",
+          "debug"
+        ],
+        "when": "install",
+        "required": true
+      }
+    }
+  },
+  "litellm": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "warning",
+        "options": [
+          "error",
+          "warning"
+        ]
+      },
+      "spend_logs_retention": {
+        "label": "用量紀錄保留期間",
+        "type": "text",
+        "default": "30d"
+      },
+      "api_docs": {
+        "label": "API 說明頁（/docs）",
+        "type": "boolean",
+        "default": false
+      },
+      "ui_session_duration": {
+        "label": "後台登入有效時間",
+        "type": "text",
+        "default": "4h"
+      },
+      "password_breach_check": {
+        "label": "檢查密碼是否外洩",
+        "type": "boolean",
+        "default": true
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "INFO",
+        "options": [
+          "CRITICAL",
+          "ERROR",
+          "WARNING",
+          "INFO",
+          "DEBUG"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "spend_logs_retention": {
+        "label": "用量紀錄保留期間",
+        "type": "select",
+        "default": "90d",
+        "options": [
+          "7d",
+          "30d",
+          "90d",
+          "180d",
+          "365d"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "api_docs": {
+        "label": "API 說明頁（/docs）",
+        "type": "boolean",
+        "default": true,
+        "when": "install"
+      },
+      "ui_session_duration": {
+        "label": "後台登入有效時間",
+        "type": "select",
+        "default": "24h",
+        "options": [
+          "1h",
+          "2h",
+          "3h",
+          "4h",
+          "5h",
+          "6h",
+          "7h",
+          "8h",
+          "9h",
+          "10h",
+          "11h",
+          "12h",
+          "13h",
+          "14h",
+          "15h",
+          "16h",
+          "17h",
+          "18h",
+          "19h",
+          "20h",
+          "21h",
+          "22h",
+          "23h",
+          "24h"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "password_breach_check": {
+        "label": "檢查密碼是否外洩",
+        "type": "boolean",
+        "default": true,
+        "when": "install"
+      }
+    }
+  },
+  "hermes-agent": {
+    "ha": {
+      "minimax_api_key": {
+        "label": "MiniMax API 金鑰",
+        "type": "password"
+      },
+      "openrouter_api_key": {
+        "label": "OpenRouter API 金鑰",
+        "type": "password"
+      },
+      "github_token": {
+        "label": "GitHub token",
+        "type": "password"
+      }
+    },
+    "podman": {
+      "minimax_api_key": {
+        "label": "MiniMax API 金鑰",
+        "type": "password",
+        "when": "runtime"
+      },
+      "openrouter_api_key": {
+        "label": "OpenRouter API 金鑰",
+        "type": "password",
+        "when": "runtime"
+      },
+      "github_token": {
+        "label": "GitHub token",
+        "type": "password",
+        "when": "runtime"
+      }
+    }
+  },
+  "omnigent": {
+    "ha": {
+      "features": {
+        "label": "功能旗標",
+        "type": "text",
+        "default": "usage_page,harness_install"
+      }
+    },
+    "podman": {
+      "features": {
+        "label": "功能旗標",
+        "type": "text"
+      }
+    }
+  },
+  "code-server": {
+    "ha": {
+      "timezone": {
+        "label": "時區",
+        "type": "text",
+        "default": ""
+      },
+      "log_level": {
+        "label": "日誌等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ]
+      },
+      "git_user_name": {
+        "label": "Git 作者名稱",
+        "type": "text",
+        "default": ""
+      },
+      "git_user_email": {
+        "label": "Git 作者 Email",
+        "type": "text",
+        "default": ""
+      },
+      "pi_default_provider": {
+        "label": "pi 預設供應商",
+        "type": "text",
+        "default": ""
+      },
+      "pi_default_model": {
+        "label": "pi 預設模型",
+        "type": "text",
+        "default": ""
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "log_level": {
+        "label": "日誌等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "git_user_name": {
+        "label": "Git 作者名稱",
+        "type": "text",
+        "when": "runtime"
+      },
+      "git_user_email": {
+        "label": "Git 作者 Email",
+        "type": "email",
+        "when": "runtime"
+      },
+      "pi_default_provider": {
+        "label": "pi 預設供應商",
+        "type": "text",
+        "default": "openai-codex",
+        "when": "first",
+        "required": true
+      },
+      "pi_default_model": {
+        "label": "pi 預設模型",
+        "type": "text",
+        "default": "gpt-5.6-sol",
+        "when": "first",
+        "required": true
+      }
+    }
+  },
+  "headscale": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ]
+      },
+      "magic_dns": {
+        "label": "MagicDNS",
+        "type": "boolean",
+        "default": true
+      },
+      "magic_dns_base_domain": {
+        "label": "MagicDNS 網域",
+        "type": "text",
+        "default": "ts.local"
+      },
+      "dns_nameservers": {
+        "label": "DNS 伺服器",
+        "type": "select",
+        "default": "cloudflare",
+        "options": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      },
+      "node_expiry": {
+        "label": "裝置登入有效期",
+        "type": "select",
+        "default": "0",
+        "options": [
+          "0",
+          "90d",
+          "180d",
+          "365d"
+        ]
+      },
+      "ipv4_prefix": {
+        "label": "IPv4 網段",
+        "type": "text",
+        "default": "100.64.0.0/10"
+      },
+      "ipv6_prefix": {
+        "label": "IPv6 網段",
+        "type": "text",
+        "default": "fd7a:115c:a1e0::/48"
+      },
+      "ngrok_enabled": {
+        "label": "對外 VPN 登入網址（ngrok）",
+        "type": "boolean",
+        "default": false
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password"
+      },
+      "ngrok_domain": {
+        "label": "ngrok 網域（選填）",
+        "type": "text",
+        "default": ""
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "magic_dns": {
+        "label": "MagicDNS",
+        "type": "boolean",
+        "default": true,
+        "when": "install"
+      },
+      "magic_dns_base_domain": {
+        "label": "MagicDNS 網域",
+        "type": "text",
+        "default": "ts.local",
+        "when": "install",
+        "required": true
+      },
+      "dns_nameservers": {
+        "label": "DNS 伺服器",
+        "type": "select",
+        "default": "cloudflare",
+        "options": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "node_expiry": {
+        "label": "裝置登入有效期",
+        "type": "select",
+        "default": "0",
+        "options": [
+          "0",
+          "90d",
+          "180d",
+          "365d"
+        ],
+        "when": "install",
+        "required": true
+      },
+      "ipv4_prefix": {
+        "label": "IPv4 網段",
+        "type": "text",
+        "default": "100.64.0.0/10",
+        "when": "first",
+        "required": true
+      },
+      "ipv6_prefix": {
+        "label": "IPv6 網段",
+        "type": "text",
+        "default": "fd7a:115c:a1e0::/48",
+        "when": "first",
+        "required": true
+      },
+      "ngrok_enabled": {
+        "label": "對外 VPN 登入網址（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "when": "install"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "when": "runtime"
+      },
+      "ngrok_domain": {
+        "label": "ngrok 網域（選填）",
+        "type": "text",
+        "default": "",
+        "when": "install"
+      }
+    }
+  },
+  "woowtechbot": {
+    "podman": {
+      "server_name": {
+        "label": "伺服器名稱",
+        "type": "text",
+        "default": "",
+        "when": "runtime"
+      },
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "runtime",
+        "required": true
+      },
+      "turns_max_running": {
+        "label": "同時任務數",
+        "type": "text",
+        "default": "3",
+        "when": "runtime",
+        "required": true
+      },
+      "llm_gw_max_tokens": {
+        "label": "OpenAI 相容模型輸出上限",
+        "type": "number",
+        "default": 32000,
+        "when": "runtime"
+      }
+    }
+  },
+  "tailscale": {
+    "ha": {
+      "hostname": {
+        "label": "節點名稱（選填）",
+        "type": "text",
+        "default": ""
+      },
+      "no_logs": {
+        "label": "不上傳診斷記錄到 Tailscale",
+        "type": "boolean",
+        "default": true
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ]
+      }
+    },
+    "podman": {
+      "hostname": {
+        "label": "節點名稱",
+        "type": "text",
+        "when": "install",
+        "required": true
+      },
+      "no_logs": {
+        "label": "不上傳診斷記錄到 Tailscale",
+        "type": "boolean",
+        "default": false,
+        "when": "runtime"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ],
+        "when": "runtime",
+        "required": true
+      }
+    }
+  }
+}
