@@ -1,6 +1,5 @@
 """Compare reviewed definitions with candidate source. Never read installed settings."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,16 +11,10 @@ import definitions as defs
 
 
 def load(path):
-    def unique(pairs):
-        if len(dict(pairs)) != len(pairs):
-            raise ValueError("duplicate JSON property")
-        return dict(pairs)
-    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    return json.loads(path.read_bytes(), object_pairs_hook=defs.unique)
 
 
-def fingerprint(field):
-    data = json.dumps(field, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(data.encode()).hexdigest()
+fingerprint = defs.digest
 
 
 def require(test, subject):
@@ -118,7 +111,7 @@ def check_paas(layout, hashes, xml, mapping):
         table = mapping[service]
         require(set(table) == set(keys(rows, "podman")) and
                 len(set(table.values())) == len(rows), service + " aliases")
-        actual = defs.paas(xml, service, table.values())
+        actual = defs.paas(xml, service, table.values(), full=True)
         for row in rows:
             key = row["key"]
             item = actual.get(table[key])

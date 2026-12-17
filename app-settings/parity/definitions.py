@@ -1,8 +1,20 @@
 """Read only public configuration definitions. Never load an installed env file."""
+import hashlib
 import re
 import json
 import xml.etree.ElementTree as ET
 import yaml
+
+
+def digest(obj):
+    wire = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(wire.encode()).hexdigest()
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate JSON property")
+    return dict(pairs)
 
 
 def index(items, key):
@@ -41,11 +53,12 @@ def ha(root, keys):
         opts = t[5:-1].split("|") if base == "list" else ()
         raw = {"default": cfg["options"][k]} if k in cfg.get("options", {}) else {}
         out[k] = shape(raw, labels[k]["name"], kind, opts)
+        out[k]["policy"] = digest([cfg["schema"][k], labels[k]])
     return out
 
 
 def podman(root, keys):
-    cfg = json.loads((root / "config/settings.json").read_bytes())
+    cfg = json.loads((root / "config/settings.json").read_bytes(), object_pairs_hook=unique)
     by_key = index(cfg["fields"], "key")
     out = {}
     for k in keys:
@@ -53,16 +66,21 @@ def podman(root, keys):
         profile = shape(f, f["label"], f["type"], f.get("options"), when=f["apply"])
         if f.get("required"):
             profile["required"] = True
+        profile["policy"] = digest(f)
         out[k] = profile
     return out
 
 
-def paas(xml, service, keys):
+def paas(xml, service, keys, *, full=False):
     record = "cloud_app_" + service.replace("-", "_")
     entries = ET.fromstring(xml).findall(f".//record[@id='{record}']")
     if len(entries) != 1:
         raise ValueError(f"expected one {record}")
-    data = json.loads(entries[0].find("field[@name='helm_value_specs']").text)
+    specs = entries[0].findall("field[@name='helm_value_specs']")
+    if len(specs) != 1:
+        raise ValueError(f"expected one field list for {record}")
+    data = json.loads(specs[0].text, object_pairs_hook=unique)
+    required = {item["key"] for item in data.get("required", [])}
     fields = index(data.get("required", []) + data.get("optional", []), "key")
     out = {}
     for k in keys:
@@ -70,5 +88,8 @@ def paas(xml, service, keys):
             continue
         f = fields[k]
         out[k] = shape(f, f["label"], f["type"], f.get("options"),
-                       when="create" if f.get("create_only") else None, minimum=f.get("min_chart"))
+                       when="create" if f.get("create_only") is True else None, minimum=f.get("min_chart"))
+        if full:
+            # Pin constraints, confirmation, secret bindings, order and help without exporting them.
+            out[k]["policy"] = digest([k in required, list(fields).index(k), f])
     return out

@@ -38,8 +38,10 @@ class SettingsParity(unittest.TestCase):
                 if row.get("edit") == "create":
                     field["create_only"] = True
                 values.append(field)
-                self.expected[service][name] = v.fingerprint(v.defs.shape(
-                    field, row["label"], "text", when="create" if field.get("create_only") else None))
+                profile = v.defs.shape(
+                    field, row["label"], "text", when="create" if field.get("create_only") else None)
+                profile["policy"] = v.fingerprint([False, len(values) - 1, field])
+                self.expected[service][name] = v.fingerprint(profile)
 
     def check(self):
         v.validate(self.layout, self.profiles, self.hashes, self.sources)
@@ -78,6 +80,36 @@ class SettingsParity(unittest.TestCase):
         self.profiles["hermes-agent"]["podman"]["github_token"]["default"] = "example"
         with self.assertRaises(ValueError):
             self.check()
+
+    def test_string_create_flag_does_not_bypass_lock(self):
+        for f in self.data["headscale"][1]:
+            if f.get("create_only"):
+                f["create_only"] = "false"
+        self.assertEqual(sum(x.endswith(" editable") for x in self.platform()), 2)
+
+    def test_validation_and_confirmation_changes_are_detected(self):
+        field = self.data["hermes-agent"][1][0]
+        for k, value in (("secret_ref", {"key": "example"}), ("confirm_change", "confirm"),
+                         ("format", "email"), ("min", 1), ("max", 2), ("integer", True),
+                         ("description", "new"), ("min_chart", "1.0.0")):
+            with self.subTest(k=k):
+                field[k] = value
+                self.assertEqual(len(self.platform()), 1)
+                del field[k]
+
+    def test_required_group_and_order_cannot_change_silently(self):
+        sample = self.data["emqx"][1]
+        sample.reverse()
+        self.assertEqual(len(self.platform()), 2)
+        sample.reverse()
+        self.assertEqual(self.platform(), [])
+        self.data["emqx"][0].text = json.dumps({"required": sample[:1], "optional": sample[1:]})
+        errors = v.check_paas(self.layout, self.expected, ET.tostring(self.xml), self.mapping)
+        self.assertEqual(len(errors), 1)
+
+    def test_secret_input_default_rejected_before_projection(self):
+        with self.assertRaises(ValueError):
+            v.defs.shape({"default": "example"}, "token", "password")
 
     def test_duplicate_key_rejected(self):
         prefs = self.data["emqx"][1]
