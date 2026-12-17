@@ -76,6 +76,19 @@ window.woowPackageSettings = (() => {
   const stopped = app => !['active', 'activating', 'reloading'].includes(app?.main?.active);
   const focusable = node => node?.matches?.('input, select, textarea') ? node : node?.querySelector?.('input, select, textarea') || null;
 
+  // The package requires a real node name. Only the browser can omit an edit to a known, valid name.
+  const tailscaleHostname = (s, f) => s.app.main.id === 'woow-tailscale.service' &&
+    s.data.schema === 2 && s.data.app === 'woow-tailscale' && f.key === 'hostname' &&
+    f.type === 'text' && f.env === 'TS_HOSTNAME' && f.apply === 'install' && f.required === true;
+
+  function canKeepHostname(s, f) {
+    if (!tailscaleHostname(s, f) || s.data.installed !== true || locked(s, f) || !f.confirm_change ||
+        s.data.problems?.hostname || s.readFailed) return false;
+    const name = s.data.values?.hostname;
+    return typeof name === 'string' && name !== 'woow-node' &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(name);
+  }
+
   function supports(app) {
     return Boolean(app && !app.other && !app.unmanaged && PACKAGES.includes(app.main?.id) && String(app.scope).startsWith('user:'));
   }
@@ -217,7 +230,9 @@ window.woowPackageSettings = (() => {
         if (JSON.stringify(value) === JSON.stringify(Array.isArray(original) ? original : [])) continue;
       } else {
         value = f.type === 'select' ? String(raw) : String(raw).trim();
-        if (value === (original === null || original === undefined ? '' : String(original))) continue;
+        if (value === '' && tailscaleHostname(s, f)) {
+          if (canKeepHostname(s, f)) continue;  // An unknown or invalid name still needs the required check.
+        } else if (value === (original === null || original === undefined ? '' : String(original))) continue;
         if (f.required && value === '') return { error: [f.key, `${label}不能空白。`] };
         if (control(value)) return { error: [f.key, `${label}不能包含換行或控制字元。`] };
         if (f.type === 'url' && value) {
@@ -446,8 +461,9 @@ window.woowPackageSettings = (() => {
     const stored = f.type === 'password' && values[f.key]?.set === true, clearing = s.clear.has(f.key);
     const title = el(f.type === 'env_list' ? 'span' : 'label', undefined, 'setting-title');
     if (f.type !== 'env_list') title.htmlFor = id;
-    title.append(document.createTextNode(f.label || f.key), el('span', f.key, 'field-key'));
-    if (f.required) title.append(el('span', '必填', 'tag'));
+    const keepName = canKeepHostname(s, f);
+    title.append(document.createTextNode(keepName ? '節點名稱（選填）' : f.label || f.key), el('span', f.key, 'field-key'));
+    if (f.required && !keepName) title.append(el('span', '必填', 'tag'));
     // A secret is never shown: only whether one is stored (a package placeholder counts as not set).
     // podman could not say (secret-unknown): neither set nor unset.
     const unknown = f.type === 'password' && problem === 'secret-unknown' && !clearing;
@@ -463,8 +479,9 @@ window.woowPackageSettings = (() => {
     }
     // The description stays whole, right under the input: rules that tie fields together live there (Headscale: an
     // ngrok domain needs the server URL changed to https://<domain> in the same save).
-    if (f.description) {
-      const help = el('p', f.description, 'hint description');
+    const description = keepName ? '留白或清空會沿用原名。' + (f.description || '') : f.description;
+    if (description) {
+      const help = el('p', description, 'hint description');
       help.id = `${id}-help`;
       described.push(help.id);
       block.append(help);
