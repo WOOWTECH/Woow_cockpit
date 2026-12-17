@@ -130,6 +130,14 @@ class SettingsParity(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_hourly_choice_parity_preserves_the_full_legacy_range(self):
+        hours = [f"{n}h" for n in range(1, 25)]
+        for platform in ("ha", "podman"):
+            field = self.profiles["litellm"][platform]["ui_session_duration"]
+            self.assertEqual(field["type"], "select")
+            self.assertEqual(field["options"], hours)
+        self.assertEqual(self.profiles["litellm"]["ha"]["ui_session_duration"]["default"], "4h")
+
     def test_legacy_defaults_do_not_change_new_install_policy(self):
         defaults = {r["key"]: r["freshTarget"] for r in self.layout["litellm"] if "freshTarget" in r}
         self.assertEqual(defaults, {"api_docs": False, "ui_session_duration": "4h",

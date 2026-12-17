@@ -76,7 +76,7 @@
   ],
   "ha/litellm": [
     "Woow_ha_litellm",
-    "c6db3de8f5eac5f6197c47b5aa7ca6aa6df9bf83",
+    "7ca42756e993209ef498a956c21857557e59703b",
     [
       "litellm/config.yaml",
       "litellm/translations/zh-Hant.yaml"
