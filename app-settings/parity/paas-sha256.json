@@ -1,0 +1,74 @@
+{
+  "pi-agent": {
+    "timezone": "e730bc0714f680bbedd12759380c31fbb12088381abc56fea74abcc64ef67d80",
+    "log_level": "b2c723019761be9b808c98f601e0ded30c4270abced331eb0b1f87dc5fb947f3"
+  },
+  "emqx": {
+    "ngrok_enabled": "fbe41d80921e6d101440b9b823a9e6f3124bee8d35d6b87f8bd735a23134db21",
+    "ngrok_authtoken": "590ce6294f5549d484bc07dae0aaefc80279d46d1199bc2fb4456914db7dc834",
+    "ngrok_remote_addr": "0d10f562dbdb3abec4cb65e50f1d03bfa431c9becabcc3a54ee423ef37b55044"
+  },
+  "n8n": {
+    "timezone": "5a41c6f6ba9e356663cd9c8fabe616e05f10723c10d9fef495a9ba7de8182934",
+    "log_level": "e0b25e3b7b7897516fd90c9ea2d6558f1257b05fdaabfadc6516df1f7ecfc8a9",
+    "smtp_host": "03371cf331d6ff91fcb6807e921704a1cac671811a6218a50a574aa7e1118c5d",
+    "smtp_port": "03bc90e0c7b07a6494617705e4f2ed071b1582ec65ede96b4ccf0b30f7d5f6e2",
+    "smtp_ssl": "636aa15882fa0802b4af27fc0f188d726ee21e2234796ca50a9a53045b14aff0",
+    "smtp_user": "1ef28c6966d069ec6e00f9412a135928cda8e5c1c12e820161263e405c0a8b13",
+    "smtp_password": "8bb32413939130277f3998563bf6f6ad1d6f3e24691190d6b91d72fcc2d03f63",
+    "smtp_sender": "8e4e85a33ff02054c148f9a9497bff16310acded2d23d2f14bd40519d9de3f22"
+  },
+  "nextcloud": {
+    "php_memory_limit": "26c156a8e4b413c1b8a336cbdee10e5ac4141d87d2df9fcc3a2712aff614dd3d",
+    "default_phone_region": "3566df10eeab1fbe10fe769897d3945511a64a5375fb343aed61608c43d936ed"
+  },
+  "odoo": {
+    "log_level": "9cdb71078fdb84165d80a0399646a7427024e0d0d6cb9542c5fa27ed8305eae5"
+  },
+  "litellm": {
+    "log_level": "098b5e014ff6b0c63bb2eb5efca531f32ac5d00b28a827c1b122351d33340298",
+    "spend_logs_retention": "b440b7a40f71caea0926046069876ec718e9aacc7d5779cb7c30d00c7c462a02",
+    "api_docs": "64315c25644d8407d4e952adb9d18ed7152f1cd605c5f4a5a8d5b1b652d26856",
+    "ui_session_duration": "8fd995032481ed474e302eb54f17655b8ea021b2721ea64f312bff15a967c9f7",
+    "password_breach_check": "84bfa7a50f879c75e15a8c5e9aeabf448e4c91b0b38d73e7d4c51bf04775f558"
+  },
+  "hermes-agent": {
+    "minimax_api_key": "57df63ef495ffe52d74e9683434e39d624d1391046710bdc987eecf4c820acf0",
+    "openrouter_api_key": "cbf9151cc88a22d5a8ab44c1bdab055d2af5639a1c3b48e8971645821374daea",
+    "github_token": "8c16b3d5c57db172ffd06e86edf8eedb1ee4dda89a290a9a979de04701087658"
+  },
+  "omnigent": {
+    "features": "e7569b0a93b176e9118111c83d96b831552c2e2da9be62abe98aae17c91b87a9"
+  },
+  "code-server": {
+    "timezone": "3b45b11c890c7af40d19824930ef99db747031682db906e8688d41e2b7d9b410",
+    "log_level": "8e759966d46ba730e5a6e08698257069f067acfdc93954b63eabd96c1f682659",
+    "git_user_name": "dbd5dd90c6e4e8f4c5799e90bc3843a089d14e44d0b52df880225648c65fc6fb",
+    "git_user_email": "490800de0a869996766966f4fcdfd5d8d19c670952c77821837ca9aef52023bc",
+    "pi_default_provider": "ec7df413076e4507edc09fa8893217602b9169ca9fc47851aa8a30ff25206cf4",
+    "pi_default_model": "1db06440b36161f700fac2ca7dfd98c689a5943ffd6b469786d216de07a603d6"
+  },
+  "headscale": {
+    "log_level": "e97f5437d128a81bb44ebd4a4dd3e5096278d2459b0da75a38fae1c7b95a1dd9",
+    "magic_dns": "08b7c94347a488c6667791b8bac6629de216129f7c3799d8c189cbef30463fc0",
+    "magic_dns_base_domain": "f9d3e2cffb63420242541581dd26c8997ce0396ff15151e5eaba3a8023c993f0",
+    "dns_nameservers": "739978ce80945315293fbe7ccc6a798e82fce187da39cbf222991aa8202e2337",
+    "node_expiry": "7525eeced8af264c5518d95a33b7013a894c1933a2495ffbff46c035b6943171",
+    "ipv4_prefix": "a40084eae2a1cbbd4df8ee2e9fbd4d96e879d31242a0652c4a96d264f10ce178",
+    "ipv6_prefix": "3fe07596bbf26b046dca132a898ab449a3f5314d3faac4772411ee6427e6d510",
+    "ngrok_enabled": "6d4169c992a4b1084fb37b230ec8abad0f363e8148433e14d31c4b8c71fb95e7",
+    "ngrok_authtoken": "d21205609b35ec1320cc97238da32886fa83e2d535a76999d7e0954682171184",
+    "ngrok_domain": "dd10448ad886fd826928cd76139202b5d6ce4144ca9a1a156064cca8e2396d3a"
+  },
+  "woowtechbot": {
+    "server_name": "430dcc85e34cbe74cf25ed53ab29b63351012fd2d5b532fb995e5688e2fc9f5c",
+    "timezone": "04c961e598d1faa5ba5c124de0851087d043a049c5bf0e418bd8a7eb4db0243d",
+    "turns_max_running": "a7e00ac0102de1bb10eddf4ae1db79bcf5b10e7354d7e3e30214c42336c51884",
+    "llm_gw_max_tokens": "3d65ce78dda685128ab737adfab0e2e7a7de8d108a12ca290f5a7e5be0635636"
+  },
+  "tailscale": {
+    "hostname": "d4005dd94e40f5e362aae82c473fb6f06924ec3d9597b3694c3b5e88b837d082",
+    "no_logs": "ae3d9408ec41c574c473625b3d4de1235c1f86b6f2258d4368f96b016b497fed",
+    "log_level": "1c64c4039a8dbafcb0c33184efec7c575ebdfad3be83bbf7d3992aaa9bed9cb3"
+  }
+}

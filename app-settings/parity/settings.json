@@ -1,0 +1,343 @@
+{
+  "pi-agent": [
+    {
+      "key": "timezone",
+      "group": "一般",
+      "label": "時區",
+      "help": "作業及記錄採用的時區。保留既有有效時區。"
+    },
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "平常使用 info，調查完成後還原原等級。"
+    }
+  ],
+  "emqx": [
+    {
+      "key": "ngrok_enabled",
+      "group": "連線",
+      "label": "對外開放 MQTT（ngrok）",
+      "help": "控制是否經由 ngrok 對外開放 MQTT。"
+    },
+    {
+      "key": "ngrok_authtoken",
+      "group": "連線",
+      "label": "ngrok Authtoken",
+      "help": "只在需要設定或更換憑證時輸入。留白保留已儲存的憑證。",
+      "edit": "secret"
+    },
+    {
+      "key": "ngrok_remote_addr",
+      "group": "連線",
+      "label": "ngrok 保留位址（選填）",
+      "help": "已保留的 TCP 端點。沒有保留位址時可留白。",
+      "haKey": "ngrok_tcp_addr"
+    }
+  ],
+  "n8n": [
+    {
+      "key": "timezone",
+      "group": "一般",
+      "label": "時區",
+      "help": "排程依此時區執行。調整前先核對現有工作時間。",
+      "haKey": "GENERIC_TIMEZONE",
+      "freshTarget": "Asia/Taipei"
+    },
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "選擇記錄詳盡程度。除錯結束後還原原等級。",
+      "haKey": "N8N_LOG_LEVEL"
+    },
+    {
+      "key": "smtp_host",
+      "group": "郵件",
+      "label": "SMTP 主機",
+      "help": "輸入寄送通知的 SMTP 伺服器。"
+    },
+    {
+      "key": "smtp_port",
+      "group": "郵件",
+      "label": "SMTP 連接埠",
+      "help": "輸入伺服器指定的連接埠，並核對加密方式。"
+    },
+    {
+      "key": "smtp_ssl",
+      "group": "郵件",
+      "label": "SMTP 使用 SSL",
+      "help": "依郵件伺服器需求啟用 SSL。"
+    },
+    {
+      "key": "smtp_user",
+      "group": "郵件",
+      "label": "SMTP 帳號",
+      "help": "用來登入 SMTP 的帳號。"
+    },
+    {
+      "key": "smtp_password",
+      "group": "郵件",
+      "label": "SMTP 密碼",
+      "help": "更換寄件密碼時輸入。請勿填入一般設定欄位。",
+      "edit": "secret"
+    },
+    {
+      "key": "smtp_sender",
+      "group": "郵件",
+      "label": "寄件者",
+      "help": "外寄通知使用的寄件地址。"
+    }
+  ],
+  "nextcloud": [
+    {
+      "key": "php_memory_limit",
+      "group": "資源",
+      "label": "PHP 記憶體上限",
+      "help": "設定單個 PHP 程序可用的記憶體。調整前確認主機容量。",
+      "haKey": "PHP_MEMORY_LIMIT",
+      "freshTarget": "512M"
+    },
+    {
+      "key": "default_phone_region",
+      "group": "一般",
+      "label": "預設電話地區",
+      "help": "未指定國碼時解讀電話號碼的地區。",
+      "haKey": "DEFAULT_PHONE_REGION"
+    }
+  ],
+  "odoo": [
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "選擇記錄詳盡程度。除錯結束後還原原等級。"
+    }
+  ],
+  "litellm": [
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "設定代理服務記錄的訊息等級。",
+      "freshTarget": "WARNING",
+      "freshKey": "LITELLM_LOG"
+    },
+    {
+      "key": "spend_logs_retention",
+      "group": "用量",
+      "label": "用量紀錄保留期間",
+      "help": "設定用量紀錄的保存天數。縮短前先確認留存需求。",
+      "freshTarget": "30d",
+      "freshKey": "LITELLM_SPEND_LOGS_RETENTION"
+    },
+    {
+      "key": "api_docs",
+      "group": "存取",
+      "label": "API 說明頁（/docs）",
+      "help": "控制是否公開 API 說明頁。",
+      "freshTarget": false,
+      "freshKey": "LITELLM_API_DOCS"
+    },
+    {
+      "key": "ui_session_duration",
+      "group": "存取",
+      "label": "後台登入有效時間",
+      "help": "設定後台登入多久後需重新驗證，範圍為 1 至 24 小時。",
+      "freshTarget": "4h",
+      "freshKey": "LITELLM_UI_SESSION_DURATION"
+    },
+    {
+      "key": "password_breach_check",
+      "group": "存取",
+      "label": "檢查密碼是否外洩",
+      "help": "登入時檢查密碼是否已出現在外洩資料中。"
+    }
+  ],
+  "hermes-agent": [
+    {
+      "key": "minimax_api_key",
+      "group": "憑證",
+      "label": "MiniMax API 金鑰",
+      "help": "供 MiniMax 連線使用。請勿在截圖中顯示金鑰。",
+      "edit": "secret"
+    },
+    {
+      "key": "openrouter_api_key",
+      "group": "憑證",
+      "label": "OpenRouter API 金鑰",
+      "help": "供 OpenRouter 連線使用。請勿在截圖中顯示金鑰。",
+      "edit": "secret"
+    },
+    {
+      "key": "github_token",
+      "group": "憑證",
+      "label": "GitHub token",
+      "help": "提供 GitHub 操作所需的最小權限。",
+      "edit": "secret"
+    }
+  ],
+  "omnigent": [
+    {
+      "key": "features",
+      "group": "一般",
+      "label": "功能旗標",
+      "help": "以逗號分隔功能名稱。"
+    }
+  ],
+  "code-server": [
+    {
+      "key": "timezone",
+      "group": "一般",
+      "label": "時區",
+      "help": "設定工作區時間。留白行為沿用各平台現有設定。"
+    },
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "日誌等級",
+      "help": "控制服務記錄的詳細程度。"
+    },
+    {
+      "key": "git_user_name",
+      "group": "Git",
+      "label": "Git 作者名稱",
+      "help": "新提交會顯示這個作者名稱。"
+    },
+    {
+      "key": "git_user_email",
+      "group": "Git",
+      "label": "Git 作者 Email",
+      "help": "新提交會使用這個 Email 作為作者信箱。"
+    },
+    {
+      "key": "pi_default_provider",
+      "group": "模型",
+      "label": "pi 預設供應商",
+      "help": "指定首次設定的供應商，保留現有識別碼。"
+    },
+    {
+      "key": "pi_default_model",
+      "group": "模型",
+      "label": "pi 預設模型",
+      "help": "模型必須由所選供應商提供。"
+    }
+  ],
+  "headscale": [
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "選擇記錄詳盡程度。除錯結束後還原原等級。"
+    },
+    {
+      "key": "magic_dns",
+      "group": "DNS",
+      "label": "MagicDNS",
+      "help": "控制用裝置名稱連線的功能。保留現有網路設定。",
+      "edit": "explicit"
+    },
+    {
+      "key": "magic_dns_base_domain",
+      "group": "DNS",
+      "label": "MagicDNS 網域",
+      "help": "用於裝置名稱的網域尾碼。儲存其他欄位時保持原值。",
+      "edit": "explicit"
+    },
+    {
+      "key": "dns_nameservers",
+      "group": "DNS",
+      "label": "DNS 伺服器",
+      "help": "用於網路內的名稱查詢。儲存其他欄位時保持原值。",
+      "edit": "explicit"
+    },
+    {
+      "key": "node_expiry",
+      "group": "存取",
+      "label": "裝置登入有效期",
+      "help": "設定裝置需要重新登入的間隔。"
+    },
+    {
+      "key": "ipv4_prefix",
+      "group": "網段",
+      "label": "IPv4 網段",
+      "help": "第一次設定 IPv4 位址範圍後鎖定。還原時沿用原網段。",
+      "edit": "create"
+    },
+    {
+      "key": "ipv6_prefix",
+      "group": "網段",
+      "label": "IPv6 網段",
+      "help": "第一次設定 IPv6 位址範圍後鎖定。還原時沿用原網段。",
+      "edit": "create"
+    },
+    {
+      "key": "ngrok_enabled",
+      "group": "連線",
+      "label": "對外 VPN 登入網址（ngrok）",
+      "help": "控制透過 ngrok 對外提供的登入網址。"
+    },
+    {
+      "key": "ngrok_authtoken",
+      "group": "連線",
+      "label": "ngrok Authtoken",
+      "help": "只在設定或更換 ngrok 憑證時輸入。",
+      "edit": "secret"
+    },
+    {
+      "key": "ngrok_domain",
+      "group": "連線",
+      "label": "ngrok 網域（選填）",
+      "help": "指定已保留的 ngrok 網域，未保留時可留白。"
+    }
+  ],
+  "woowtechbot": [
+    {
+      "key": "server_name",
+      "group": "一般",
+      "label": "伺服器名稱",
+      "help": "顯示在服務介面的名稱。"
+    },
+    {
+      "key": "timezone",
+      "group": "一般",
+      "label": "時區",
+      "help": "設定排程與記錄使用的時區。"
+    },
+    {
+      "key": "turns_max_running",
+      "group": "資源",
+      "label": "同時任務數",
+      "help": "限制同時執行的任務數，保留原先的自動模式。",
+      "freshTarget": "auto"
+    },
+    {
+      "key": "llm_gw_max_tokens",
+      "group": "資源",
+      "label": "OpenAI 相容模型輸出上限",
+      "help": "設定每次回應最多產生的 token 數。"
+    }
+  ],
+  "tailscale": [
+    {
+      "key": "hostname",
+      "group": "一般",
+      "label": "節點名稱（選填）",
+      "help": "編輯已命名節點時留白沿用現有名稱。首次設定依套件要求填寫。",
+      "edit": "preserve-blank"
+    },
+    {
+      "key": "no_logs",
+      "group": "隱私",
+      "label": "不上傳診斷記錄到 Tailscale",
+      "help": "開啟後不將診斷記錄上傳至 Tailscale。",
+      "freshTarget": true
+    },
+    {
+      "key": "log_level",
+      "group": "診斷",
+      "label": "記錄等級",
+      "help": "控制本機記錄等級，與是否上傳診斷記錄分開設定。"
+    }
+  ]
+}

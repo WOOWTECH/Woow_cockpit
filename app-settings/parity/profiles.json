@@ -1,0 +1,878 @@
+{
+  "pi-agent": {
+    "ha": {
+      "timezone": {
+        "label": "時區",
+        "type": "text",
+        "default": "Asia/Taipei",
+        "policy": "7960eb1e2ac9cd77c056fd74656beeeb44bc3844d3ad2865b9ac29a5271a4208"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "policy": "0c48658b6ce7e5e7b5120748b91635fb4e6cc0dda91970dea66de3abc7027e54"
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "a81f4cbf4f596fdc0b8983791ec89938b458d3fb54af637cfc37bfff537c13b3"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "ea70f883d588789abd2308f4d5a65053aecd2b49c1abc4b596a07bb38ef1f529"
+      }
+    }
+  },
+  "emqx": {
+    "ha": {
+      "ngrok_enabled": {
+        "label": "對外開放 MQTT（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "policy": "da704dad16cd467b35b86db552b6cbe9f06184b5dcdc6559bccb05197712cbe5"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "policy": "ab57923886b9b4f6678df46f42796b553d1562001066d4fa026593228d4ae521"
+      },
+      "ngrok_tcp_addr": {
+        "label": "ngrok 保留位址（選填）",
+        "type": "text",
+        "default": "",
+        "policy": "558308657914c9005aeda843a67cdd69bed0956a04d12f2c104977dc3d36e999"
+      }
+    },
+    "podman": {
+      "ngrok_enabled": {
+        "label": "對外開放 MQTT（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "when": "install",
+        "policy": "eb33db34e0c702b6df0b0b73dd0c45f1d151eb3cae41de58a49418628650a03a"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "when": "install",
+        "policy": "2081f79988938d0c133d01cc5a85de2df73638a6722363a87f7c95f7f7334eb7"
+      },
+      "ngrok_remote_addr": {
+        "label": "ngrok 保留位址（選填）",
+        "type": "text",
+        "default": "",
+        "when": "install",
+        "policy": "a5e8957218439c09998ffc1ae107539dfe863303c62c228df5b649998376ccb7"
+      }
+    }
+  },
+  "n8n": {
+    "ha": {
+      "GENERIC_TIMEZONE": {
+        "label": "時區",
+        "type": "text",
+        "default": "America/New_York",
+        "policy": "c43b246543f75b19795d8afc202cc9a04423af55387dd74e272f3f5d60b98cb0"
+      },
+      "N8N_LOG_LEVEL": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "policy": "4a8083294682f5f0a3c01c54414a023747d2ea631444124dbae78675b7ea333d"
+      },
+      "smtp_host": {
+        "label": "SMTP 主機",
+        "type": "text",
+        "default": "",
+        "policy": "6e2351c620118a92d0f571c7a15afd773e242567e1e0f9f1af9ed46d2549aa9b"
+      },
+      "smtp_port": {
+        "label": "SMTP 連接埠",
+        "type": "number",
+        "default": 465,
+        "policy": "1af59d85df18b50335bb457c6a42b50704b0ab3a1325012ba148bc90c0f7074a"
+      },
+      "smtp_ssl": {
+        "label": "SMTP 使用 SSL",
+        "type": "boolean",
+        "default": true,
+        "policy": "28dfe979b8e87aa4dfabb3a8270f1fe81b74e63b9cf90ef9044971e2f8c390eb"
+      },
+      "smtp_user": {
+        "label": "SMTP 帳號",
+        "type": "text",
+        "default": "",
+        "policy": "b90f2df7462a6ecefc05524f94b1928ab87e9c14513141f0fca749bea96dde89"
+      },
+      "smtp_password": {
+        "label": "SMTP 密碼",
+        "type": "password",
+        "policy": "1f7c2a7b13e18ae8da76b357c30bde8303d66218a9f6b049f1e4b7c74cd54673"
+      },
+      "smtp_sender": {
+        "label": "寄件者",
+        "type": "text",
+        "default": "",
+        "policy": "e4056f292b5055d4f238105598fa4cb29451b00e834a239a6c0b5d975a384a57"
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "4a6068c44efaa33c76bef57dcb6271e5f2839b14a3c4ba5effc95368bd8d0efc"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "error",
+          "warn",
+          "info",
+          "debug"
+        ],
+        "when": "runtime",
+        "required": true,
+        "policy": "7f4b12cd41b30295193ba46005a68b0f1fe46ad2dd386e8ffd47ef5fe4aef865"
+      },
+      "smtp_host": {
+        "label": "SMTP 主機",
+        "type": "text",
+        "default": "",
+        "when": "runtime",
+        "policy": "bdd83308b0453ab9fddbdbc415145c265d16086835652127981d9c78ae11f79d"
+      },
+      "smtp_port": {
+        "label": "SMTP 連接埠",
+        "type": "number",
+        "default": 465,
+        "when": "runtime",
+        "policy": "71b2f4c23d105cb686bb7cc4d4969858338a3d34c232cca9d8275014a5e125b8"
+      },
+      "smtp_ssl": {
+        "label": "SMTP 使用 SSL",
+        "type": "boolean",
+        "default": true,
+        "when": "runtime",
+        "policy": "a380fa21e409ea45eb9d7b1679d454d592b4bb4d05bc48a10e8002c076bdedfd"
+      },
+      "smtp_user": {
+        "label": "SMTP 帳號",
+        "type": "text",
+        "default": "",
+        "when": "runtime",
+        "policy": "fadda7fbfb9725ba28b4c3c12d3060a390691b56b930b19cb58b66a1973d3715"
+      },
+      "smtp_password": {
+        "label": "SMTP 密碼",
+        "type": "password",
+        "when": "runtime",
+        "policy": "c20bfb721c736810e3bee9551ebdd6ac5ec23a8b4d475ba9becf445f4544dd43"
+      },
+      "smtp_sender": {
+        "label": "寄件者",
+        "type": "text",
+        "default": "",
+        "when": "runtime",
+        "policy": "0f339214c4a208cc971e6f05959e18c5b90c6cd54b472a378df96c6fc41bfccc"
+      }
+    }
+  },
+  "nextcloud": {
+    "ha": {
+      "PHP_MEMORY_LIMIT": {
+        "label": "PHP 記憶體上限",
+        "type": "select",
+        "default": "1G",
+        "options": [
+          "512M",
+          "1G",
+          "2G"
+        ],
+        "policy": "c73194e8b6794a2fa4d70f8fbb39e8643035e51ae622f7a7015d7e7aa951180d"
+      },
+      "DEFAULT_PHONE_REGION": {
+        "label": "預設電話地區",
+        "type": "text",
+        "default": "TW",
+        "policy": "8297f00c3743964f7d73210bbbe14b3e7ebd2fa7bbed05ccb1ec1a4205e6350a"
+      }
+    },
+    "podman": {
+      "php_memory_limit": {
+        "label": "PHP 記憶體上限",
+        "type": "select",
+        "default": "512M",
+        "options": [
+          "512M",
+          "1G",
+          "2G"
+        ],
+        "when": "runtime",
+        "required": true,
+        "policy": "0b86027ad53cb08fc5d1e1cfeb8f37bfeaca43695e7a8af557e65d0d20557215"
+      },
+      "default_phone_region": {
+        "label": "預設電話地區",
+        "type": "text",
+        "when": "runtime",
+        "policy": "689545e60481841be97e10cf89716391b19c44869b50580c13ad03a9173af323"
+      }
+    }
+  },
+  "odoo": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "info",
+          "debug",
+          "warn",
+          "error",
+          "critical"
+        ],
+        "policy": "a61f187fd7a497798b023f98f546add5fad7a450edd7535ac647ce1f6887f3a3"
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "info",
+          "warn",
+          "error",
+          "critical",
+          "debug"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "01389eaf2d8e8f28a2198dfbbf501ff266cfd98c6a1198e30bb8dda827443797"
+      }
+    }
+  },
+  "litellm": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "warning",
+        "options": [
+          "error",
+          "warning"
+        ],
+        "policy": "310de57b128a45126355d46a2b925a5672450279cb354e0f1cdf09224b5ce36f"
+      },
+      "spend_logs_retention": {
+        "label": "用量紀錄保留期間",
+        "type": "text",
+        "default": "30d",
+        "policy": "fa1bd5df9ee186d1eaff31889be70820b0e2e566ee8a18b0a216619afa6cdbb6"
+      },
+      "api_docs": {
+        "label": "API 說明頁（/docs）",
+        "type": "boolean",
+        "default": false,
+        "policy": "d919b0c44a636c48e368a478d00f35c30e92f5474449f2c6ae7997c07ffb8850"
+      },
+      "ui_session_duration": {
+        "label": "後台登入有效時間",
+        "type": "text",
+        "default": "4h",
+        "policy": "d45ca32e6506777b45f0c7713ace1356e23c4588c350280c2f0132d756456188"
+      },
+      "password_breach_check": {
+        "label": "檢查密碼是否外洩",
+        "type": "boolean",
+        "default": true,
+        "policy": "27c0b910eddf2656afb53dcf05622d6aec052634761779483f0f14ad1668882d"
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "INFO",
+        "options": [
+          "CRITICAL",
+          "ERROR",
+          "WARNING",
+          "INFO",
+          "DEBUG"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "088e729b11bb667d86397fb82ffe6ce93fbc961512235104b5ca4f4ea4efc9fe"
+      },
+      "spend_logs_retention": {
+        "label": "用量紀錄保留期間",
+        "type": "select",
+        "default": "90d",
+        "options": [
+          "7d",
+          "30d",
+          "90d",
+          "180d",
+          "365d"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "a6755e2e3cdf985f110692fb6738662ffee4c2f2bd0009c0aafb716c5e5d7b9c"
+      },
+      "api_docs": {
+        "label": "API 說明頁（/docs）",
+        "type": "boolean",
+        "default": true,
+        "when": "install",
+        "policy": "0fed0bff5572899e6f87b0bbacef98b12ad8189bd5620ec78209860dc787a4d0"
+      },
+      "ui_session_duration": {
+        "label": "後台登入有效時間",
+        "type": "select",
+        "default": "24h",
+        "options": [
+          "1h",
+          "2h",
+          "3h",
+          "4h",
+          "5h",
+          "6h",
+          "7h",
+          "8h",
+          "9h",
+          "10h",
+          "11h",
+          "12h",
+          "13h",
+          "14h",
+          "15h",
+          "16h",
+          "17h",
+          "18h",
+          "19h",
+          "20h",
+          "21h",
+          "22h",
+          "23h",
+          "24h"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "1ceeee4aab8c7d1ba443bb395fa1e8313446d6fa396560e1f44b48cbc6ee1f79"
+      },
+      "password_breach_check": {
+        "label": "檢查密碼是否外洩",
+        "type": "boolean",
+        "default": true,
+        "when": "install",
+        "policy": "edfb40d26d336b30425ce47837685b6e0b33b4c4c9fcd92a8e4173fe4bc47e5a"
+      }
+    }
+  },
+  "hermes-agent": {
+    "ha": {
+      "minimax_api_key": {
+        "label": "MiniMax API 金鑰",
+        "type": "password",
+        "policy": "8d7bb8b438d0fd8e6158294f217be36e4d167c3a09a3ccf3b6ef84613439ba0b"
+      },
+      "openrouter_api_key": {
+        "label": "OpenRouter API 金鑰",
+        "type": "password",
+        "policy": "277f4591f3aecf1699e8b7fe1898cc157cc68d4a4562892a83eaecd2a106908a"
+      },
+      "github_token": {
+        "label": "GitHub token",
+        "type": "password",
+        "policy": "dbc04615f2317358d71ff2f12a84c1064352bb6c3be4acf404bacd5a91a702fb"
+      }
+    },
+    "podman": {
+      "minimax_api_key": {
+        "label": "MiniMax API 金鑰",
+        "type": "password",
+        "when": "runtime",
+        "policy": "aac6dfd5dae4a91c1571d5a911ca00857c8993bd94de2f9995c71fd4f94120ee"
+      },
+      "openrouter_api_key": {
+        "label": "OpenRouter API 金鑰",
+        "type": "password",
+        "when": "runtime",
+        "policy": "8ac6483c866d800bd13743e7eb23557ef299232adffc9b38b70e8f5bffb63e94"
+      },
+      "github_token": {
+        "label": "GitHub token",
+        "type": "password",
+        "when": "runtime",
+        "policy": "c76a5eaa7415b11eb60b2868c49b81b81baf70d1a1dd12d2d3db6ea9a9afccae"
+      }
+    }
+  },
+  "omnigent": {
+    "ha": {
+      "features": {
+        "label": "功能旗標",
+        "type": "text",
+        "default": "usage_page,harness_install",
+        "policy": "7641d72df54e8adecde1bbf8e3959eafd6aa3b8752074fcef40a3b7f2f1ac817"
+      }
+    },
+    "podman": {
+      "features": {
+        "label": "功能旗標",
+        "type": "text"
+      }
+    }
+  },
+  "code-server": {
+    "ha": {
+      "timezone": {
+        "label": "時區",
+        "type": "text",
+        "default": "",
+        "policy": "de2ec5c6e5123ba382b1dae259e37af93531fdf9c73217e49316fdedc6293fe9"
+      },
+      "log_level": {
+        "label": "日誌等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ],
+        "policy": "8df41b8d30cc6a02cc47248a16beba11f725e11b542ed8ba996d80fd6ca78984"
+      },
+      "git_user_name": {
+        "label": "Git 作者名稱",
+        "type": "text",
+        "default": "",
+        "policy": "e67ad6b2d76a722be80c176ce15caba07b3790a3b1a6381933d29d152aab2595"
+      },
+      "git_user_email": {
+        "label": "Git 作者 Email",
+        "type": "text",
+        "default": "",
+        "policy": "2f31dd63466f22510cec91c4a987f0b8d4e21914ae3c4645cf8ff14c99ea9700"
+      },
+      "pi_default_provider": {
+        "label": "pi 預設供應商",
+        "type": "text",
+        "default": "",
+        "policy": "4d868e3741a7d252079c42ef1ff35c2121f27146ad1a2f131d01b76ee932bf6c"
+      },
+      "pi_default_model": {
+        "label": "pi 預設模型",
+        "type": "text",
+        "default": "",
+        "policy": "93a846ebf13fad8d2b3fd45ad1fba85a3c3c622c4a13ea12d0120e0fd523a6b2"
+      }
+    },
+    "podman": {
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "04a0c3b2c4cbcaed030c5106dabb2cf4dc5047d30a084494b9f6fcd28e491f98"
+      },
+      "log_level": {
+        "label": "日誌等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "95ae84c1f2f7d1419f736955709741961e2c13ac852af991ecb00f60a513e454"
+      },
+      "git_user_name": {
+        "label": "Git 作者名稱",
+        "type": "text",
+        "when": "runtime",
+        "policy": "c2e70fc33d07fddc25e8c0d6f90584dafab63b52290e6a1d1a8a137d872f57e5"
+      },
+      "git_user_email": {
+        "label": "Git 作者 Email",
+        "type": "email",
+        "when": "runtime",
+        "policy": "18ba786a2705aeb7195e788d99bf39d03910108980069f87842be83f83d0f745"
+      },
+      "pi_default_provider": {
+        "label": "pi 預設供應商",
+        "type": "text",
+        "default": "openai-codex",
+        "when": "first",
+        "required": true,
+        "policy": "fea5e0336495c4b83afd91f79e888c316bbf645f347048fe3ec60b93203aead8"
+      },
+      "pi_default_model": {
+        "label": "pi 預設模型",
+        "type": "text",
+        "default": "gpt-5.6-sol",
+        "when": "first",
+        "required": true,
+        "policy": "34c908179eae4542cd895e47526ac927f57ff0051d640afa0a6d5fc2892b93b0"
+      }
+    }
+  },
+  "headscale": {
+    "ha": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "policy": "cb28487bd23a1ede12500ef523ee44b217defb9b782441f2981d0a05d17945e3"
+      },
+      "magic_dns": {
+        "label": "MagicDNS",
+        "type": "boolean",
+        "default": true,
+        "policy": "5187b32a3377018d73b0b69f314331afef426b7ca7d80ff440bbbbbdadbb164e"
+      },
+      "magic_dns_base_domain": {
+        "label": "MagicDNS 網域",
+        "type": "text",
+        "default": "ts.local",
+        "policy": "8e0306b3c69a850c7e62e53117189bd979256f08880e6889ad3ced2febcb5687"
+      },
+      "dns_nameservers": {
+        "label": "DNS 伺服器",
+        "type": "select",
+        "default": "cloudflare",
+        "options": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "policy": "8526e1138e8c41911ac634fb3914bb72df09b4a34a5df49d066a002b8e3e5796"
+      },
+      "node_expiry": {
+        "label": "裝置登入有效期",
+        "type": "select",
+        "default": "0",
+        "options": [
+          "0",
+          "90d",
+          "180d",
+          "365d"
+        ],
+        "policy": "7b9e93df1db621498dd359ec20d2d41e96b868f37a2c5d390dea6ff22ec4c3e3"
+      },
+      "ipv4_prefix": {
+        "label": "IPv4 網段",
+        "type": "text",
+        "default": "100.64.0.0/10",
+        "policy": "bb823cda9d3729a9fbad411c4b7e2f209c4d9f93c393a5a810eb592f9175114e"
+      },
+      "ipv6_prefix": {
+        "label": "IPv6 網段",
+        "type": "text",
+        "default": "fd7a:115c:a1e0::/48",
+        "policy": "ec4d57c1417eaaa37f3e4398cc5dca561a62ef7f905243499b6a53a1faaed2bd"
+      },
+      "ngrok_enabled": {
+        "label": "對外 VPN 登入網址（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "policy": "aa2dd6f8b7e6fc98b1c1735488844fd6add22d299c2f7fceaee19f9321d608b1"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "policy": "6abf3bda5daca3ef0279cd2046b60a3febbdae91cfacba67792a5dd94d94d19d"
+      },
+      "ngrok_domain": {
+        "label": "ngrok 網域（選填）",
+        "type": "text",
+        "default": "",
+        "policy": "9d8160c7a43c527e6500916202ec315b4e11b8547413d299db3e12f4d9ab57fa"
+      }
+    },
+    "podman": {
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "64f9e6f228c954633d81f978c965bc2ace207f4d7072feed600e6cbc2f6748b3"
+      },
+      "magic_dns": {
+        "label": "MagicDNS",
+        "type": "boolean",
+        "default": true,
+        "when": "install",
+        "policy": "a2a914564a2f523a632ad43aca9b1cea28f2012ff17b632a13c35594c59021d3"
+      },
+      "magic_dns_base_domain": {
+        "label": "MagicDNS 網域",
+        "type": "text",
+        "default": "ts.local",
+        "when": "install",
+        "required": true,
+        "policy": "c13b10bdcc6f7c0de9919f70a59b6628d1f97a28354cebd96c23b340c2dde589"
+      },
+      "dns_nameservers": {
+        "label": "DNS 伺服器",
+        "type": "select",
+        "default": "cloudflare",
+        "options": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "91327eac3ca3bc39ddabdb828c3ea9cf6518fff454602b83507c8a25120958f0"
+      },
+      "node_expiry": {
+        "label": "裝置登入有效期",
+        "type": "select",
+        "default": "0",
+        "options": [
+          "0",
+          "90d",
+          "180d",
+          "365d"
+        ],
+        "when": "install",
+        "required": true,
+        "policy": "d2d4ac477e730d7d1ce00ea45a79d69627b852befce5079b8d2e3313a9de36a6"
+      },
+      "ipv4_prefix": {
+        "label": "IPv4 網段",
+        "type": "text",
+        "default": "100.64.0.0/10",
+        "when": "first",
+        "required": true,
+        "policy": "51b5aa01c65e896b28b344227bd3e944827f62534fd81db703731845c1572f20"
+      },
+      "ipv6_prefix": {
+        "label": "IPv6 網段",
+        "type": "text",
+        "default": "fd7a:115c:a1e0::/48",
+        "when": "first",
+        "required": true,
+        "policy": "7d573f0836d862c47e83a33f17ad89ebd9933579210ec465a6ce8ecfd33680ff"
+      },
+      "ngrok_enabled": {
+        "label": "對外 VPN 登入網址（ngrok）",
+        "type": "boolean",
+        "default": false,
+        "when": "install",
+        "policy": "c1d3dca9420e1e4b7a1f725dc1d0761e5c76ebeafab552d20c9d1c8faa9ee6f0"
+      },
+      "ngrok_authtoken": {
+        "label": "ngrok Authtoken",
+        "type": "password",
+        "when": "runtime",
+        "policy": "0faaf730a0f882d6c7f375301d790b45a1b27aa7a322ee9865bbcbd289eccebe"
+      },
+      "ngrok_domain": {
+        "label": "ngrok 網域（選填）",
+        "type": "text",
+        "default": "",
+        "when": "install",
+        "policy": "d898ec079190aee29a0e822a8aade2a2269de1948bd9df1d46a019649ee89069"
+      }
+    }
+  },
+  "woowtechbot": {
+    "podman": {
+      "server_name": {
+        "label": "伺服器名稱",
+        "type": "text",
+        "default": "",
+        "when": "runtime",
+        "policy": "4faa9ce573bc55011a32cd4d07b3442b8867261659fbce7e10633da9304de511"
+      },
+      "timezone": {
+        "label": "時區",
+        "type": "select",
+        "default": "Asia/Taipei",
+        "options": [
+          "Asia/Taipei",
+          "Asia/Tokyo",
+          "Asia/Shanghai",
+          "Asia/Hong_Kong",
+          "America/New_York",
+          "America/Los_Angeles",
+          "Europe/London",
+          "UTC"
+        ],
+        "when": "runtime",
+        "required": true,
+        "policy": "9d0c2dff3d21a2b7d9eaa4f8b1bcfe693f4e664c22f3c60c7625ee5f93108b7f"
+      },
+      "turns_max_running": {
+        "label": "同時任務數",
+        "type": "text",
+        "default": "3",
+        "when": "runtime",
+        "required": true,
+        "policy": "5f6958cbdcfa77bc57b9daacc5e5f085062500428051d18abdbcb7605f798877"
+      },
+      "llm_gw_max_tokens": {
+        "label": "OpenAI 相容模型輸出上限",
+        "type": "number",
+        "default": 32000,
+        "when": "runtime",
+        "policy": "a2fea1597831a5378cf54c4bb212a5a3b30db83ef51a53bda4fd95f7e556d706"
+      }
+    }
+  },
+  "tailscale": {
+    "ha": {
+      "hostname": {
+        "label": "節點名稱（選填）",
+        "type": "text",
+        "default": "",
+        "policy": "a1ade51a7bd90a7918f42bd17f0ae67030ecc397c206a45627d658bcd7a82d8b"
+      },
+      "no_logs": {
+        "label": "不上傳診斷記錄到 Tailscale",
+        "type": "boolean",
+        "default": true,
+        "policy": "7e950dc8bad3d93d8e1a7b9e535a442454a5732e337576dc1e745e137e8d2bb5"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ],
+        "policy": "5671ee9c1b5ff0002d67072ea7477a36d2a686931554ff8b6d90c98021fd3641"
+      }
+    },
+    "podman": {
+      "hostname": {
+        "label": "節點名稱",
+        "type": "text",
+        "when": "install",
+        "required": true,
+        "policy": "69bace2ae5b76eff006dcdd726b6d2484acd6488313c19ace4dfb85e15dc2528"
+      },
+      "no_logs": {
+        "label": "不上傳診斷記錄到 Tailscale",
+        "type": "boolean",
+        "default": false,
+        "when": "runtime",
+        "policy": "6342a59624e7fe279684017d43d68c5ed00cc077dc730b5c5f6fafe2ce80ffc4"
+      },
+      "log_level": {
+        "label": "記錄等級",
+        "type": "select",
+        "default": "info",
+        "options": [
+          "trace",
+          "debug",
+          "info",
+          "notice",
+          "warning",
+          "error",
+          "fatal"
+        ],
+        "when": "runtime",
+        "required": true,
+        "policy": "1bbe79cbda940781d1a153ef93b3683005cb6a4f7f51f970a6380aebd1ee07fe"
+      }
+    }
+  }
+}

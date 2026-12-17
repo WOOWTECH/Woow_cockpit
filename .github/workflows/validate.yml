@@ -6,6 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
+  settings-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install pyyaml==6.0.1
+      - name: Test shared settings and reject regressions
+        run: python3 -IB tests/test_settings_parity.py
+      - name: Check pinned public settings definitions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB app-settings/parity/verify.py --public
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
