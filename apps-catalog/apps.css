@@ -158,6 +158,7 @@ details summary { cursor: pointer }
 .package-form .tag-unknown { color: var(--notice-text); background: var(--notice-bg) }
 .package-form select { width: 100%; min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text) }
 .package-form select[aria-invalid=true], .package-form .env-list[aria-invalid=true] { border-color: var(--error); outline: 1px solid var(--error) }
+.package-form .bot-turns { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px }
 .package-form label.check { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 400; cursor: pointer }
 .package-form input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: #6183fc; flex: none }
 .package-form .hint { margin: 0; white-space: pre-line; overflow-wrap: anywhere }
