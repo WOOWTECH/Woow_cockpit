@@ -332,9 +332,35 @@
       },
       "ui_session_duration": {
         "label": "後台登入有效時間",
-        "type": "text",
+        "type": "select",
         "default": "4h",
-        "policy": "d45ca32e6506777b45f0c7713ace1356e23c4588c350280c2f0132d756456188"
+        "options": [
+          "1h",
+          "2h",
+          "3h",
+          "4h",
+          "5h",
+          "6h",
+          "7h",
+          "8h",
+          "9h",
+          "10h",
+          "11h",
+          "12h",
+          "13h",
+          "14h",
+          "15h",
+          "16h",
+          "17h",
+          "18h",
+          "19h",
+          "20h",
+          "21h",
+          "22h",
+          "23h",
+          "24h"
+        ],
+        "policy": "ea577c7f3d3b7754b6cf1bf9acc07f4b769ce7ad405c866caeb404042c854bd0"
       },
       "password_breach_check": {
         "label": "檢查密碼是否外洩",
