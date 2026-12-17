@@ -1139,6 +1139,36 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.p.run('doc', 'readme')[1]['code'], 'usage')
         self.assertEqual(self.p.run('get', 'extra')[1]['code'], 'usage')
 
+    def test_first_only_locks_on_damaged_install_evidence(self):
+        manifest = copy.deepcopy(N8N)
+        manifest['fields'].append({'key': 'owner_email', 'label': '管理員 Email', 'type': 'email',
+                                   'apply': 'first', 'env': 'N8N_FIRST_OWNER_EMAIL'})
+        self.p.write_manifest(manifest)
+        marker = self.p.quadlet / 'manifest'
+        pointer = self.p.env_file.parent / 'package-dir'
+        initial = self.p.env_file.read_bytes()
+        for kind in ('empty', 'directory', 'symlink', 'pointer'):
+            with self.subTest(kind=kind):
+                marker.unlink(missing_ok=True)
+                if kind == 'empty':
+                    marker.touch()
+                elif kind == 'directory':
+                    marker.mkdir()
+                elif kind == 'symlink':
+                    marker.symlink_to('missing')
+                else:
+                    pointer.write_text('/previous/installation\\n')
+                code, data = self.p.run('get')
+                self.assertEqual(code, 0, data)
+                self.assertTrue(next(f for f in data['fields'] if f['key'] == 'owner_email')['readonly'])
+                code, data = self.apply({'set': {'owner_email': 'ops@example.com'}})
+                self.assertEqual((code, data['code']), (1, 'first-only'))
+                self.assertEqual(self.p.env_file.read_bytes(), initial)
+                if kind == 'directory':
+                    marker.rmdir()
+        pointer.unlink()
+        self.assertFalse(next(f for f in self.p.run('get')[1]['fields'] if f['key'] == 'owner_email')['readonly'])
+
     def test_confirm_change_and_first_install_values(self):
         manifest = copy.deepcopy(N8N)
         manifest['fields'][0]['confirm_change'] = '會影響排程觸發的時間。'
@@ -1584,7 +1614,7 @@ class HoconPackage(unittest.TestCase):
         code, data = self.p.run('apply', stdin={'set': {'env_vars': entries}})
         self.assertEqual((code, data['changes'], data['restart']), (0, ['env_vars'], ['hocon-app.service']), data)
         code, data = self.p.run('get')
-        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.5', entries))
+        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.6', entries))
         self.assertTrue(self.p.env_file.read_text(encoding='utf-8').startswith(APP_ENV))
 
 

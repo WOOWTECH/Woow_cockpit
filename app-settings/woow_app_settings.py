@@ -45,7 +45,7 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-ENGINE_VERSION = '2.0.5'
+ENGINE_VERSION = '2.0.6'
 PROTOCOL = 2
 MAX_INPUT = 64 * 1024
 MAX_MANIFEST = 256 * 1024
@@ -1202,6 +1202,26 @@ class Context:
             return False
         return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
+    def first_values_locked(self, installed):
+        """An invalid receipt cannot prove this is a first install.
+
+        Only a genuinely absent manifest *and* no published package pointer
+        allow first-only edits. Never follow links or open a damaged receipt.
+        This gate does not mark a partial installation as running.
+        """
+        if installed:
+            return True
+        pointer = (self.home / self.manifest()['env_file']).parent / 'package-dir'
+        for path in (self.quadlet_dir() / 'manifest', pointer):
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
+            return True
+        return False
+
     def installer_running(self):
         """quadlet-lib's lock (~/.local/state/woow-quadlet/<app>/lock.d) is held by a live install/upgrade."""
         lock = self.quadlet_dir() / 'lock.d'
@@ -1251,9 +1271,9 @@ def field_value(ctx, field, files):
     return value, problem
 
 
-def describe(field, installed):
+def describe(field, first_locked):
     out = {name: field[name] for name in ('key', 'label', 'description', 'type', 'group', 'apply', 'required')}
-    out['readonly'] = field['apply'] == 'first' and installed
+    out['readonly'] = field['apply'] == 'first' and first_locked
     for name in ('default', 'options', 'min', 'max', 'step', 'integer', 'minlength', 'maxlength', 'placeholder',
                  'confirm_change', 'clearable', 'schemes', 'max_items'):
         if name in field and not (name == 'minlength' and field[name] == 0):
@@ -1345,6 +1365,7 @@ def cmd_get(ctx):
     manifest = ctx.manifest()
     files = ctx.env_files()
     installed = ctx.installed()
+    first_locked = ctx.first_values_locked(installed)
     values, problems = {}, {}
     for field in manifest['fields']:
         values[field['key']], problem = field_value(ctx, field, files)
@@ -1365,7 +1386,7 @@ def cmd_get(ctx):
         docs['homepage'] = manifest['docs']['homepage']
     answer = {'ok': True, 'schema': PROTOCOL, 'engine': ENGINE_VERSION, 'app': manifest['app'],
               'title': manifest['title'], 'package_version': package_version(ctx, manifest), 'installed': installed,
-              'fields': [describe(field, installed) for field in manifest['fields']], 'values': values,
+              'fields': [describe(field, first_locked) for field in manifest['fields']], 'values': values,
               'actions': actions, 'apply': apply_state(ctx), 'docs': docs}
     if problems:
         answer['problems'] = problems
@@ -1544,10 +1565,10 @@ def cmd_apply(ctx):
                 changes.append(key)
         if not changes:
             raise Refusal('no-change', '設定沒有變更。')
-        installed = ctx.installed()
+        first_locked = ctx.first_values_locked(ctx.installed())
         for key in changes:
             field = fields[key]
-            if field['apply'] == 'first' and installed:
+            if field['apply'] == 'first' and first_locked:
                 raise Refusal('first-only', f'{label(field)}只在第一次安裝時使用，安裝後不能在這裡變更。', key)
             if 'confirm_change' in field and key not in confirm:
                 raise Refusal('confirm-required', f'{label(field)}的變更需要再次確認：{field["confirm_change"]}', key)
