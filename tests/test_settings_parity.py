@@ -110,9 +110,9 @@ class SettingsParity(unittest.TestCase):
     def test_n8n_log_level_option_order(self):
         options = self.profiles["n8n"]["podman"]["log_level"]["options"]
         self.assertEqual(options, ["error", "warn", "info", "debug"])
-        # CI has no private XML. Reject a return to the published digest for the old order.
-        self.assertNotEqual(self.hashes["n8n"]["log_level"],
-                            "e0b25e3b7b7897516fd90c9ea2d6558f1257b05fdaabfadc6516df1f7ecfc8a9")
+        # CI has no private template. Pin the independently verified profile digest.
+        self.assertEqual(self.hashes["n8n"]["log_level"],
+                         "6f4be152d744fe674c52382775153db9893c3c056d3d641c8c44879c053e01cf")
         fields = self.data["n8n"][1]
         field = next(f for f in fields if f["key"] == "arg.log_level")
         field.update(type="select", options=options)
