@@ -107,6 +107,25 @@ class SettingsParity(unittest.TestCase):
         errors = v.check_paas(self.layout, self.expected, ET.tostring(self.xml), self.mapping)
         self.assertEqual(len(errors), 1)
 
+    def test_n8n_log_level_option_order(self):
+        options = self.profiles["n8n"]["podman"]["log_level"]["options"]
+        self.assertEqual(options, ["error", "warn", "info", "debug"])
+        # CI has no private template. Pin the independently verified profile digest.
+        self.assertEqual(self.hashes["n8n"]["log_level"],
+                         "6f4be152d744fe674c52382775153db9893c3c056d3d641c8c44879c053e01cf")
+        fields = self.data["n8n"][1]
+        field = next(f for f in fields if f["key"] == "arg.log_level")
+        field.update(type="select", options=options)
+        profile = v.defs.shape(field, field["label"], "select", options)
+        profile["policy"] = v.fingerprint([False, fields.index(field), field])
+        self.expected["n8n"]["log_level"] = v.fingerprint(profile)
+        self.assertEqual(self.platform(), [])
+
+        for changed in (["info", "warn", "error", "debug"], options[::-1]):
+            with self.subTest(order=changed):
+                field["options"] = changed
+                self.assertEqual(self.platform(), ["paas/n8n/log_level definition"])
+
     def test_secret_input_default_rejected_before_projection(self):
         with self.assertRaises(ValueError):
             v.defs.shape({"default": "example"}, "token", "password")
