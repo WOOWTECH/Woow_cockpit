@@ -186,6 +186,19 @@ window.woowPackageSettings = (() => {
     return text || '（空白）';
   }
 
+  // Protocol 2 describes this as text and does not publish its pattern. Specialize only
+  // the known public Bot contract. Keep unfamiliar definitions and stored values editable as text.
+  const manualTurns = Symbol('manual turns draft');  // keep across repaints, never an outgoing field
+  const turnCount = /^(?:[1-9]|[1-5][0-9]|6[0-4])$/;
+  function botTurns(s, f) {
+    const current = s.data.values?.[f.key];
+    return s.data.schema === 2 && s.app.main.id === 'woowtechbot.service' && s.data.app === 'woowtechbot' &&
+      f.key === 'turns_max_running' && f.type === 'text' && f.env === 'WTB_TURNS_MAX_RUNNING' &&
+      f.group === 'app' && f.required === true && f.maxlength === 4 && f.placeholder === '3 或 auto' && f.default === '3' &&
+      f.apply === 'runtime' && Array.isArray(f.restart) && f.restart.length === 1 && f.restart[0] === s.app.main.id &&
+      !s.data.problems?.[f.key] && typeof current === 'string' && (current === 'auto' || turnCount.test(current));
+  }
+
   /** {set, clear, confirm} of what was changed in the form, or {error: [field, message]}. */
   function collect(s) {
     const values = s.data.values || {}, set = {}, clear = [];
@@ -203,6 +216,9 @@ window.woowPackageSettings = (() => {
       }
       if (!(f.key in s.draft)) continue;
       const raw = s.draft[f.key], original = values[f.key];
+      if (botTurns(s, f) && raw !== 'auto' && !turnCount.test(raw)) {
+        return { error: [f.key, label + '請填入 1 到 64 的整數，或勾選「自動」。'] };
+      }
       let value;
       if (f.type === 'boolean') {
         value = raw === true;
@@ -374,6 +390,28 @@ window.woowPackageSettings = (() => {
     const values = s.data.values || {}, value = values[f.key], disabled = busy || locked(s, f);
     const draft = f.key in s.draft ? s.draft[f.key] : undefined;
     const invalid = n => { if (s.invalid === f.key) n.setAttribute('aria-invalid', 'true'); return n; };
+    if (botTurns(s, f)) {
+      const row = el('div', undefined, 'bot-turns');
+      const manual = invalid(el('input')), automatic = el('input');
+      const current = draft ?? value;
+      Object.assign(manual, { id, type: 'number', min: '1', max: '64', step: '1', inputMode: 'numeric',
+        placeholder: '1–64', value: current === 'auto' ? s.draft[manualTurns] ?? '' : current,
+        disabled: disabled || current === 'auto' });
+      Object.assign(automatic, { type: 'checkbox', checked: current === 'auto', disabled });
+      automatic.setAttribute('aria-label', (f.label || f.key) + '自動');
+      if (f.description) automatic.setAttribute('aria-describedby', id + '-help');
+      const label = el('label', undefined, 'check');
+      label.append(automatic, el('span', '自動'));
+      row.append(manual, label);
+      manual.addEventListener('input', () => { s.draft[f.key] = manual.value; });
+      automatic.addEventListener('change', () => {
+        if (automatic.checked) s.draft[manualTurns] = manual.value;
+        manual.disabled = disabled || automatic.checked;
+        s.draft[f.key] = automatic.checked ? 'auto' : manual.value;
+        if (!manual.disabled) manual.focus();
+      });
+      return row;
+    }
     if (f.type === 'select') {
       const select = invalid(el('select'));
       select.id = id; select.disabled = disabled;

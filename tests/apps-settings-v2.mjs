@@ -63,6 +63,7 @@ function fakeCockpit(){
     if(cmd==='action'){units.find(u=>u.id===id).active=arg==='stop'?'inactive':'active';return {ok:true,unit:id,action:arg,active:units.find(u=>u.id===id).active};}
     if(cmd==='app-stats'){const n=++window.statsCalls;return {unit:id,units:[{id,active:'active',memory:400*MiB,cpu_nsec:1e9+n*3e9},{id:id+'-db.service',active:'active',memory:112*MiB,cpu_nsec:5e8},{id:'x.service',active:'inactive',memory:null,cpu_nsec:null}],cpus:4,sampled_ns:1e12+n*3e9};}
     if(cmd==='app-boot-get')return {unit:id,kind:'quadlet',unit_file_state:'generated',wanted_by:['default.target'],...boot(id)};
+    if(cmd==='app-settings-get'&&id==='woowtechbot.service'&&fx.bot)return fx.bot;
     if(cmd==='app-settings-get'){
       if(fx.failGet){fx.failGet=false;throw Error('read failed');}
       if(id==='n8n.service')return n8nGet();
@@ -72,6 +73,7 @@ function fakeCockpit(){
       if(id==='omnigent-server.service')return {ok:true,schema:1,package_version:'0.21.0-3',settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:''},info:{},admin:{ok:true,username:'admin',password:'current'},apply:{state:'idle'}};
       return {ok:true,schema:2,app:'woow-code-server',title:'code-server',package_version:'4.139.1-12',installed:true,fields:[],values:{},actions:[],apply:{state:'idle'},docs:{}};}
     if(cmd==='app-settings-apply'){const request=JSON.parse(input);if(fx.next){const r=fx.next;fx.next=null;if(r.transportError)throw Error('connection lost');return r;}
+      if(id==='woowtechbot.service'&&fx.bot){Object.assign(fx.bot.values,request.set);return {ok:true,started:true,changes:Object.keys(request.set)};}
       if(!request.set&&!request.clear){fx.apply={...fx.apply,state:'queued',finished_at:undefined};fx.polls=0;
         return {ok:true,started:true,id:'again',again:true,changes:fx.apply.changes||[],...(fx.apply.kind==='action'?{action:fx.apply.action}:{})};}
       for(const [k,v] of Object.entries(request.set||{}))fx.values[k]=k==='smtp_password'?{set:true}:v;
@@ -668,6 +670,9 @@ try{
   assert.deepEqual(rErrors,[]);
   await r.close();
 
+  // Run before the shared browser clock pauses the transport timers.
+  await checkBotTurns(context,url);
+
   // Resource usage on a controlled clock: a second sample after 3 s, then one every 30 s only while the tab is shown.
   const q=await context.newPage();
   const qErrors=[];q.on('pageerror',e=>qErrors.push(e.message));
@@ -739,3 +744,101 @@ try{
   assert.deepEqual(qErrors,[]);
   console.log('PASS app pages: generic settings form, secrets, confirmations, refusals, background apply, actions, documents as text, version, usage sampling, start-up, whole-app restart, woowtechbot and Tailscale groups');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
+
+// Public describe() output, not the private manifest pattern. The owner still validates every value.
+async function checkBotTurns(context, url) {
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',dialog=>dialog.accept());
+  await page.addInitScript(fakeCockpit);
+  await page.goto(url);
+  const field={key:'turns_max_running',label:'同時任務數',type:'text',env:'WTB_TURNS_MAX_RUNNING',
+    group:'app',required:true,readonly:false,apply:'runtime',restart:['woowtechbot.service'],
+    maxlength:4,placeholder:'3 或 auto',default:'3',description:'同時執行的對話回合上限'};
+  const name={key:'server_name',label:'伺服器名稱',type:'text',group:'app',apply:'runtime'};
+  const form=page.getByRole('region',{name:'woowtechbot 設定'});
+  const input=form.locator('#setting-turns_max_running');
+  const auto=form.getByRole('checkbox',{name:'同時任務數自動'});
+  const save=form.getByRole('button',{name:'儲存並套用'});
+  const open=async(value,override={},app='woowtechbot')=>{
+    if(await form.count())await page.getByRole('button',{name:'返回應用軟體列表'}).click();
+    await page.evaluate(data=>{window.fx.bot=data;},{ok:true,schema:2,app,installed:true,fields:[{...field,...override},name],
+      values:{[override.key||field.key]:value,server_name:'demo'},apply:{state:'idle'},actions:[]});
+    await page.locator('#cards .card').filter({has:page.getByRole('heading',{name:'woowtechbot',exact:true})}).click();
+    await page.getByRole('button',{name:'設定',exact:true}).click();
+    await form.locator('#setting-server_name').waitFor();
+  };
+  const sent=()=>page.evaluate(()=>window.inputs.filter(([verb])=>verb==='app-settings-apply').map(([,s])=>JSON.parse(s)));
+  const submit=async set=>{
+    const before=(await sent()).length;
+    await save.click();
+    await page.waitForFunction(n=>window.inputs.length>n && !document.querySelector('.package-form .primary:disabled'),before);
+    const requests=await sent();
+    assert.equal(requests.length,before+1);
+    assert.deepEqual(requests.at(-1),{set,clear:[],confirm:[]});
+  };
+
+  await open('3');
+  assert.equal(await input.getAttribute('type'),'number');
+  assert.deepEqual(await input.evaluate(n=>[n.min,n.max,n.step,n.value]),['1','64','1','3']);
+  for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Bot form fits '+width);
+  }
+  await input.fill('17');
+  await auto.press('Space');
+  assert(await input.isDisabled());
+  await auto.press('Space');
+  assert.equal(await input.inputValue(),'17');
+  await input.fill('3');
+  await save.click();
+  await form.getByText('設定沒有變更。').waitFor();
+  for(const bad of ['0','65','3.5','01','1e1','']){
+    await input.fill(bad);
+    await save.click();
+    assert.equal(await input.getAttribute('aria-invalid'),'true',bad);
+    assert.equal(await input.evaluate(n=>n===document.activeElement),true);
+  }
+  assert.deepEqual(await sent(),[]);
+  await input.fill('64');
+  await submit({turns_max_running:'64'});
+  await auto.check();
+  await submit({turns_max_running:'auto'});
+  await open('auto');
+  assert(await auto.isChecked());
+  assert(await input.isDisabled());
+  await form.locator('#setting-server_name').fill('edited');
+  await submit({server_name:'edited'});
+  await auto.press('Space');
+  assert(await input.isEnabled());
+  await input.fill('23');
+  await auto.press('Space');
+  await save.click();
+  await form.getByText('設定沒有變更。').waitFor();
+  await auto.press('Space');
+  assert.equal(await input.inputValue(),'23','a no-op repaint preserves the last manual draft');
+  await input.fill('1');
+  await submit({turns_max_running:'1'});
+  await open('5',{readonly:true});
+  assert(await input.isDisabled() && await auto.isDisabled());
+  for(const [value,override,app] of [
+    ['007'],['unknown'],['65'],['auto '],['3',{key:'other'}],['3',{env:'OTHER'}],['3',{apply:'install'}],
+    ['3',{restart:['other.service']}],['3',{restart:['woowtechbot.service','other.service']}],
+    ['3',{required:false}],['3',{maxlength:5}],['3',{placeholder:''}],['3',{default:'4'}],['3',{},'other']
+  ]){
+    await open(value,override,app);
+    const original=form.locator('#setting-'+(override?.key||field.key));
+    assert.equal(await original.getAttribute('type'),'text');
+    assert.equal(await original.inputValue(),value);
+    assert.equal(await auto.count(),0);
+  }
+  await open('3',{type:'url'});
+  assert.equal(await input.getAttribute('type'),'url');
+  assert.equal(await auto.count(),0);
+  await open('007');
+  await form.locator('#setting-server_name').fill('second');
+  await submit({server_name:'second'});
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
