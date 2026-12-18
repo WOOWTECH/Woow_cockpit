@@ -68,6 +68,7 @@ function fakeCockpit(){
       if(fx.failGet){fx.failGet=false;throw Error('read failed');}
       if(id==='n8n.service')return n8nGet();
       if(id==='woowtechbot.service')return {error:'這台的應用套件版本沒有設定功能；請先更新應用套件並執行一次安裝或升級。'};
+      if(id==='woow-tailscale.service' && fx.tailscale)return fx.tailscale;
       if(id==='woow-tailscale.service')return {ok:false,code:'not-installed',field:'',message:'這個帳號還沒有安裝 Tailscale（找不到 ~/.config/woow-tailscale/tailscale.env）。'};
       if(id==='omnigent-server.service')return {ok:true,schema:1,package_version:'0.21.0-3',settings:{admin_username:'admin',base_url:'',mcp_public_base_url:'',features:''},info:{},admin:{ok:true,username:'admin',password:'current'},apply:{state:'idle'}};
       return {ok:true,schema:2,app:'woow-code-server',title:'code-server',package_version:'4.139.1-12',installed:true,fields:[],values:{},actions:[],apply:{state:'idle'},docs:{}};}
@@ -90,11 +91,82 @@ function fakeCockpit(){
     promise.stream=fn=>{stream=fn;};promise.input=data=>{input=data;window.inputs.push([argv[1],data]);};promise.close=()=>{};return promise;}};
 }
 
+// Actual protocol-2 shape of the Podman node. Inspect requests sent by the page, not the form's internals.
+async function testTailscaleHostname(context, url) {
+  const page = await context.newPage();
+  await page.addInitScript(fakeCockpit);
+  const questions = [];
+  page.on('dialog', dialog => { questions.push(dialog.message()); dialog.accept(); });
+  const form = page.getByRole('region', {name: 'Tailscale 設定'});
+  const title = form.locator('label[for="setting-hostname"]');
+  const field = form.locator('#setting-hostname');
+  const save = () => form.getByRole('button', {name: '儲存並套用'}).click();
+  const sent = () => page.evaluate(() => window.inputs.filter(([verb]) => verb === 'app-settings-apply').map(([, input]) => JSON.parse(input)));
+  const open = async (hostname, overrides = {}) => {
+    await page.goto(url);
+    await page.evaluate(data => { window.fx.tailscale = data; }, {
+      ok: true, schema: 2, app: 'woow-tailscale', title: 'Tailscale', installed: true,
+      fields: [
+        {key: 'hostname', label: '節點名稱', type: 'text', required: true, readonly: false, env: 'TS_HOSTNAME',
+          apply: 'install', maxlength: 63, description: '已停止的節點會保持停止。', confirm_change: '改名可能中斷連線。'},
+        {key: 'log_level', label: '記錄等級', type: 'select', options: [{value: 'info'}, {value: 'debug'}],
+          apply: 'runtime', restart: ['woow-tailscale.service']},
+      ],
+      values: {hostname, log_level: 'info'}, apply: {state: 'idle'}, ...overrides,
+    });
+    await page.getByRole('heading', {name: 'Tailscale', exact: true}).click();
+    await page.getByRole('button', {name: '設定', exact: true}).click();
+    await field.waitFor();
+  };
+
+  await open('office-1');
+  assert.match(await title.textContent(), /^節點名稱（選填）/);
+  assert.equal(await title.locator('.tag').count(), 0);
+  assert.match(await form.locator('#setting-hostname-help').textContent(), /留白或清空.*沿用原名.*已停止的節點會保持停止/);
+  assert.equal(await field.inputValue(), 'office-1');
+  for (const name of ['', '  ', 'office-1']) {
+    await field.fill(name);
+    await save();
+    assert.equal(await form.locator('.notice-line').textContent(), '設定沒有變更。');
+  }
+  assert.deepEqual(await sent(), []);
+  assert.deepEqual(questions, []);
+  await field.fill('');
+  await form.locator('#setting-log_level').selectOption('debug');
+  await save();
+  assert.deepEqual(await sent(), [{set: {log_level: 'debug'}, clear: [], confirm: []}]);
+  assert.doesNotMatch(questions.at(-1), /節點名稱|改名|安裝程式/);
+
+  await open('office-1');
+  await field.fill('office-2');
+  await save();
+  assert.deepEqual(await sent(), [{set: {hostname: 'office-2'}, clear: [], confirm: ['hostname']}]);
+  assert.match(questions.at(-1), /office-1 → office-2/);
+  assert.match(questions.at(-1), /改名可能中斷連線/);
+
+  for (const [name, overrides] of [
+    ['woow-node', {installed: false}], ['office-1', {installed: false}], ['woow-node'], ['bad_name'],
+    ['x'.repeat(64)], [''], [null], ['office-1', {problems: {hostname: 'invalid-value'}}],
+    ['office-1', {app: 'another-package'}],
+  ]) {
+    await open(name, overrides);
+    assert.equal(await title.locator('.tag').textContent(), '必填');
+    assert.doesNotMatch(await title.textContent(), /選填/);
+    await field.fill('other');
+    await field.fill('');
+    await save();
+    assert.match(await form.locator('#setting-hostname-error').textContent(), /不能空白/);
+    assert.deepEqual(await sent(), []);
+  }
+  await page.close();
+}
+
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const url=`http://127.0.0.1:${server.address().port}/woowtechapps/index.html`;
 const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--disable-dev-shm-usage']});
 try{
   const context=await browser.newContext({viewport:{width:1280,height:900},timezoneId:'Asia/Taipei'});
+  await testTailscaleHostname(context, url);
   const p=await context.newPage();
   const errors=[];p.on('pageerror',e=>errors.push(e.message));
   await p.addInitScript(fakeCockpit);
