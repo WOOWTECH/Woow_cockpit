@@ -188,6 +188,24 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.22.1：設定頁的同時操作、引擎 2.0.6 與三平台設定規格
+
+「工具 → 應用軟體」的通用設定表單修正兩種同時操作的情況（PR #48），Tailscale 與 WoowTechBot 各有一個欄位改了顯示方式（PR #42、#46），Omnigent 設定頁補上和 HA 外掛的差異說明（PR #40）。服務管理 helper 接受套件內的設定引擎 2.0.6 做指定作業的重新套用，引擎正本更新到 2.0.6（PR #43）。另外新增三平台共同設定規格的檢查與 CI 工作（PR #44、#45、#47），只在來源與 CI 執行，不安裝到裝置。
+
+- **另一個作業還在進行時被拒絕（PR #48）**：另一個分頁或另一位管理員的作業還在進行時，套件以 `busy` 拒絕這裡的送出。之前頁面繼續把上一次已結束的作業當成目前狀態，要按「重新讀取設定」才看得到。現在頁面馬上重新讀取，改為顯示並追蹤擋住的那次作業，表單鎖定到它結束，再顯示它的結果，並說明剛才在這裡送出的操作沒有執行。已輸入但還沒儲存的內容保留，不會自動重送。沒有人改過的自訂環境變數列不會跨回覆保留，所以不會蓋掉另一個作業存好的內容。被拒絕後讀不到狀態時，表單上方仍寫明這裡送出的操作沒有執行。手動執行中的安裝或升級程式沒有可追蹤的作業，只顯示套件的說明。
+- **重新套用保留未儲存的輸入（PR #48）**：「重新套用」與「再執行一次」只重跑那次作業記錄的變更或動作，之前卻在作業開始與成功時各清掉一次這頁上還沒儲存的輸入；現在保留。在這頁按「儲存並套用」或維護動作時，作業開始後表單照舊改回已保存的值。
+- **Tailscale 節點名稱（PR #42）**：已安裝的 `woow-tailscale` 已有合法的節點名稱時，欄位標成「節點名稱（選填）」，說明前面加上「留白或清空會沿用原名。」。留白或清空時不送出這一項；同時改了其他項目時只送出那些項目。真的改名照舊顯示身分變更的確認。第一次設定、範例名稱 `woow-node`、不合法或無法確認的舊值仍是必填。套件端仍拒絕空白的節點名稱，這個處理只在頁面上。
+- **WoowTechBot 同時任務數（PR #46）**：`turns_max_running` 改成 1–64 的整數輸入框加「自動」勾選框；勾選時送出 `auto`，填了範圍外的數字時頁面先擋下。只有套件回報的欄位定義與目前的值都符合已知的 WoowTechBot 合約時才這樣顯示，其他情況仍是一般文字欄位，可照原樣編輯。
+- **Omnigent 設定頁（PR #40）**：說明列出 Cockpit 可以編輯的五個欄位（管理員帳號、管理員密碼、對外網址、MCP 對外網址、功能旗標），並寫明 HA 外掛的 `env_vars` 在 Cockpit 不能編輯。欄位、儲存、套用與重新啟動的行為沒有改變。
+- **引擎 2.0.6（PR #43）**：`apply: first` 欄位的保護。安裝清單存在但損壞、是目錄或壞掉的連結、無法確認時，以及清單不見但環境檔旁的 `package-dir` 還在時，都不再當成全新安裝，`get` 回報唯讀，`apply` 以 `first-only` 拒絕。兩個標記都不存在時仍可第一次填寫；兩個都遺失時引擎無法分辨既有安裝與全新安裝。回報的 `installed` 不變，背景作業、鎖與重新套用的程式碼沒有改變。`app-settings/VERSIONS` 登記 `2.0.6  058e3b77…`。規則見 [app-settings/README.md](../app-settings/README.md) 的「首次安裝欄位的保護（引擎 2.0.6）」。
+- **helper**：`BOUND_REPLAY_ENGINES` 改為 2.0.3、2.0.4、2.0.5、2.0.6，只多認 2.0.6 這個確切版本（`2.0.6-rc1`、`2.0.7` 仍拒絕）。2026.12.12.2 的 helper 不認 2.0.6：遇到改用 2.0.6 的套件時，設定的讀取與儲存照常，「重新套用」則回 `replay-unsupported`、不執行，頁面請使用者更新套件，但這時要更新的是 Cockpit。
+- **套件端**：2026-12-22 查各套件預設分支的引擎：Headscale（Woow_podman_vpn_headscale_package，`8de3c0e7`）已是 2.0.6；code-server、EMQX、Hermes、LiteLLM、n8n、Pi Agent 是 2.0.5；Cloudflare Tunnel、Nextcloud、Odoo、OpenDesign、Tailscale、WoowTechBot 是 2.0.4；Omnigent 套件仍是協定 1，不使用這個引擎。已經裝了 2.0.6 Headscale 套件的裝置，更新到這一版後 Headscale 頁的「重新套用」才能用；還沒更新套件的裝置，先更新 Cockpit 再更新 Headscale 套件。
+- **三平台設定規格（PR #44、#45、#47）**：`app-settings/parity/` 記錄 12 個服務共 48 個共同欄位的順序、分組、名稱與說明，以及已審查的類型、選項順序、預設值與套用方式；`tests/test_settings_parity.py` 與 CI 的 `settings-parity` 工作比對固定到提交的 HA 與 Podman 公開來源及本倉庫的 Omnigent 頁面。#45 把 LiteLLM 的後台登入有效時間（`ui_session_duration`）釘成 1–24 小時、同一順序；#47 把 n8n 的記錄等級順序釘成 `error`、`warn`、`info`、`debug`（預設 `info`）。這些檔案不安裝到裝置，通過只代表固定的來源符合規格，不能證明各倉庫的最新分支或已安裝的服務相同。說明見 [app-settings/parity/README.md](../app-settings/parity/README.md)。
+- [testing.md](testing.md)：主機有 Node.js 時須為 22.13 以上，n8n 匯入的測試需要它。
+- 有 Apporo 雙入口的主機：這一版更新了共同後端的服務管理 helper，更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)）。
+- **怎麼更新**：沒有自動更新。在每台裝置的 Woow_cockpit checkout 依 [operations.md](operations.md) 執行 `git pull --ff-only origin main`、`sudo python3 scripts/manage.py plan`、`sudo python3 scripts/manage.py install`、`sudo python3 scripts/manage.py verify`。已設定過服務擁有者的裝置省略 `--service-owner` 會保留原本的帳號清單；有給這個參數時會取代整份清單，所以只在第一次設定或要改帳號時才加（多個帳號要全部列出，見 [services.md](services.md)）。安裝後登出再登入並強制重新整理，讓 Cockpit 重新載入套件清單與瀏覽器快取。
+- 驗證：合併 #40、#42–#47 後的 main `0c078b21` 在 CI 通過（單元測試、兩個品牌安裝後的畫面測試、`settings-parity`、`n4-cross-repository`）。各 PR 的測試：#40 以兩個品牌的隔離安裝跑 Omnigent 設定頁的瀏覽器測試（320／390／768／1440px）；#42、#46、#48 以模擬的 helper 與套件回覆跑 `tests/apps-settings-v2.mjs`；#43 的引擎與 helper 單元測試涵蓋空檔、目錄、壞掉的連結、只剩 `package-dir` 與第一次設定；#44、#45、#47 的規格測試比對 12 個服務的 48 個欄位。#48 另外在 Ubuntu 24.04、Cockpit 362 與 code-server 套件的 VM 上以兩個真的瀏覽器分頁試過擋住的作業成功、中斷與失敗三種情況，單一分頁的儲存與重設沒有退步，並由作者以外的審查者驗收。還沒有在實際裝置上安裝這一版驗收；Tailscale 與 WoowTechBot 的欄位只以合成的設定測過，沒有在真的節點或 Bot 上試；引擎 2.0.6 的標記檢查沒有在安裝標記真的損壞的裝置上驗證。
+
 ## 2026.12.12.2：設定引擎 2.0.5
 
 服務管理 helper 接受套件內的設定引擎 2.0.5 做指定作業的重新套用，引擎正本更新到 2.0.5（PR #38）。應用頁沒有改變。各 Podman 套件在這一版發布之後，以各自的 PR 改用 2.0.5。
