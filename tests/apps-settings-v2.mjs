@@ -821,6 +821,37 @@ async function testOtherRun(context, url) {
   assert.deepEqual(sent.at(-1), {set: {smtp_port: 2525}, clear: [], confirm: []});
   assert.equal(await notice.textContent(), '');
   assert.deepEqual(await rows(), ['FROM_OTHER_TAB', '2']);
+
+  // The other run does not succeed: its reason and the button that runs it again are shown here as well, and the edit
+  // made here is kept until the owner decides.
+  for (const [id, end, texts, sends] of [
+    ['run-4', {state: 'failed', code: 'install-failed', exit_code: 1, error: '安裝程式（scripts/install.sh）停止了（結束碼 1），請查看紀錄。',
+      log_tail: ['install.sh: n8n did not become healthy'], finished_at: '2026-12-09T10:30:00+0800'},
+    ['上次套用「時區」（2026/12/09 10:30）失敗：安裝程式停止了（結束碼 1）。', '停止了（結束碼 1），請查看紀錄。', 'n8n did not become healthy'], {id: 'run-4'}],
+    ['run-5', {state: 'interrupted'}, ['上次套用「時區」中斷了（例如主機重新開機），可能只完成了一部分。'], {id: 'run-5'}],
+  ]) {
+    await port.fill('2526');
+    await fx(([run, message]) => {
+      window.fx.hold = true;
+      window.fx.apply = {id: run, state: 'running', kind: 'settings', changes: ['timezone'], started_at: '2026-12-09T10:29:00+0800'};
+      window.fx.next = {ok: false, code: 'busy', field: '', message};
+    }, [id, BUSY]);
+    await save.click();
+    await status.getByText('正在套用「時區」…', {exact: false}).waitFor();
+    assert.equal(await form.getByRole('button', {name: '重新套用'}).count(), 0);
+    await fx(result => { window.fx.hold = false; window.fx.apply = {...window.fx.apply, ...result}; }, end);
+    const again = status.getByRole('button', {name: '重新套用'});
+    await again.waitFor({timeout: 20000});
+    for (const text of texts) assert.ok((await status.textContent()).includes(text), text);
+    assert.equal(await notice.textContent(), ENDED);
+    assert.equal(await again.isDisabled(), false);
+    assert.equal(await save.isDisabled(), false);
+    assert.equal(await port.inputValue(), '2526', 'an edit made here is not lost when the other run fails');
+    await again.click();
+    await status.getByText('已完成：時區。', {exact: false}).waitFor({timeout: 20000});
+    assert.deepEqual(await fx(() => JSON.parse(window.inputs.filter(([verb]) => verb === 'app-settings-apply').at(-1)[1])), sends);
+    assert.equal(await notice.textContent(), '');
+  }
   await p.close();
 }
 
