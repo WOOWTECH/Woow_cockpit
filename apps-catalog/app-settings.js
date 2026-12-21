@@ -55,6 +55,9 @@ window.woowPackageSettings = (() => {
   const target = app => `\n\n對象：${who(app)}`;
   // The helper stopped an apply or action at its deadline, or the page stopped waiting: what happened is not known.
   const UNCONFIRMED = '結果未確認：頁面沒有收到可靠的回覆，操作可能已經完成、還在進行或已被中止。請按「重新讀取設定」查看目前的值與上次作業的狀態，確認前不要重複執行。';
+  // The package refused because another run was going on (a second tab, another admin); that run has ended.
+  const OTHER_ENDED = '另一個作業已經結束；剛才在這裡送出的操作沒有執行，需要時請確認目前的設定後再送出一次。';
+  const NOT_RUN = '這裡送出的操作沒有執行。';
   const states = new Map();
 
   function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
@@ -96,7 +99,7 @@ window.woowPackageSettings = (() => {
   function stateOf(app) {
     if (!states.has(key(app))) {
       states.set(key(app), { app, data: null, error: '', loading: null, draft: {}, clear: new Set(), notice: '', invalid: '',
-        fieldError: '', focus: '', applying: false, timer: 0, pollStarted: 0, section: null, ctx: {}, docs: {},
+        fieldError: '', focus: '', applying: false, refused: false, replay: false, timer: 0, pollStarted: 0, section: null, ctx: {}, docs: {},
         advancedOpen: false, advancedActionsOpen: false });
     }
     const s = states.get(key(app));
@@ -122,6 +125,16 @@ window.woowPackageSettings = (() => {
     });
   }
 
+  // New answer of the package. paint() fills an env_list's draft with the stored rows: rows nobody edited are dropped
+  // here, or they would come back as a change of this page after another run stored new ones.
+  function take(s, data) {
+    const rows = list => JSON.stringify((Array.isArray(list) ? list : []).map(row => [String(row.name ?? ''), String(row.value ?? '')]));
+    for (const f of fieldsOf(s)) {
+      if (f.type === 'env_list' && f.key in s.draft && rows(s.draft[f.key]) === rows(s.data.values?.[f.key])) delete s.draft[f.key];
+    }
+    s.data = data;
+  }
+
   /** The shared answer of app-settings-get (fetched once per opened app); resolves to the app's state. */
   function load(app, force = false) {
     if (!supports(app)) return Promise.resolve(null);
@@ -132,7 +145,7 @@ window.woowPackageSettings = (() => {
     s.loading = run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get).then(data => {
       if (readSeq !== s.readSeq) return;
       if (!data.ok) throw Error(data.message || '無法讀取設定。');
-      s.data = data;
+      take(s, data);
       s.error = ''; s.readFailed = false;
     }).catch(e => {
       if (readSeq !== s.readSeq) return;
@@ -158,7 +171,7 @@ window.woowPackageSettings = (() => {
     const s = stateOf(app);
     if (s.loading || s.applying || running(s) || s.unconfirmed || s.readFailed) return;
     Object.assign(s, { data: null, error: '', draft: {}, clear: new Set(), notice: '', invalid: '', fieldError: '', focus: '',
-      docs: {}, advancedOpen: false });
+      refused: false, replay: false, docs: {}, advancedOpen: false });
   }
 
   /** The package's guide or changelog: {markdown, truncated} or {error}; cached for the opened app. */
@@ -299,20 +312,26 @@ window.woowPackageSettings = (() => {
       s.timer = 0;
       if (!s.section?.isConnected) return;
       const readSeq = s.readSeq = (s.readSeq || 0) + 1;
-      try { const data = await run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get); if (readSeq === s.readSeq && data.ok) s.data = data; } catch { /* the app may be restarting: ask again */ }
+      try { const data = await run(['app-settings-get', app.scope, app.main.id], undefined, TIMEOUT.get); if (readSeq === s.readSeq && data.ok) take(s, data); } catch { /* the app may be restarting: ask again */ }
       if (running(s)) { paint(app); schedule(app); return; }
       s.applying = false; s.pollStarted = 0;
-      if (s.data?.apply?.state === 'succeeded') { s.draft = {}; s.clear = new Set(); }
+      const replay = s.replay;
+      s.replay = false;
+      if (s.refused) { s.refused = false; s.notice = `${who(app)}：${OTHER_ENDED}`; }  // not this page's run: its edits stay
+      else if (!replay && s.data?.apply?.state === 'succeeded') { s.draft = {}; s.clear = new Set(); }
       paint(app);
       s.ctx.refresh?.();
     }, POLL_STEPS.find(([below]) => !(elapsed >= below))[1]);
   }
 
+  // A replay (重新套用／再執行一次, the request names a run) runs what that run recorded, not the edits made here: they
+  // stay. A run of this page's own edits or actions starts the form again from the stored values.
   async function started(app, result, apply) {
     const s = stateOf(app);
-    s.draft = {}; s.clear = new Set(); s.pollStarted = 0;
+    if (!s.replay) { s.draft = {}; s.clear = new Set(); }
+    s.pollStarted = 0;
     if (result.started === false) {
-      s.applying = false;
+      s.applying = false; s.replay = false;
       s.notice = `${who(app)}：已保存；套件第一次安裝時會使用這些值。`;
       await load(app, true);
       paint(app);
@@ -322,7 +341,7 @@ window.woowPackageSettings = (() => {
     paint(app);
     await load(app, true);
     if (!running(s) && s.data?.apply?.state !== 'queued') {
-      s.applying = false;
+      s.applying = false; s.replay = false;
       paint(app);
       s.ctx.refresh?.();
       return;
@@ -331,10 +350,25 @@ window.woowPackageSettings = (() => {
     paint(app);
   }
 
+  // Refused as busy: the status above the form is older than the run in the way. Read it and follow that run to its end
+  // (load() starts following); the edits made here stay. An installer started by hand leaves no run to show: the
+  // refusal itself says so. When the state cannot be read, the line keeps saying that nothing sent here ran, and the
+  // run in the way is still treated as not this page's once 重新讀取設定 finds it.
+  async function otherRun(app, message) {
+    const s = stateOf(app), last = () => JSON.stringify([s.data?.apply?.id, s.data?.apply?.state, s.data?.apply?.finished_at]);
+    const before = last();
+    s.refused = true;
+    await load(app, true);
+    if (running(s)) return;
+    if (s.readFailed) { s.notice = `${who(app)}：${message}${NOT_RUN}${s.notice}`; return; }
+    s.refused = false;
+    if (last() !== before) s.notice = `${who(app)}：${OTHER_ENDED}`;
+  }
+
   async function submit(app, request, question, args) {
     const s = stateOf(app);
     if (s.unconfirmed || s.loading || s.readFailed || !window.confirm(question)) return;
-    s.applying = true; s.notice = ''; s.invalid = ''; s.fieldError = ''; paint(app);
+    s.applying = true; s.refused = false; s.replay = false; s.notice = ''; s.invalid = ''; s.fieldError = ''; paint(app);
     try {
       const result = await run(args || ['app-settings-apply', app.scope, app.main.id], JSON.stringify(request), args ? TIMEOUT.action : TIMEOUT.apply);
       if (!result.ok) {
@@ -346,9 +380,11 @@ window.woowPackageSettings = (() => {
         if (result.code === 'unconfirmed') s.unconfirmed = true;
         if (result.code === 'unconfirmed') await verifyAfterOperation(app);
         else if (['partial', 'confirm-required', 'stale-run'].includes(result.code)) await load(app, true);
+        else if (result.code === 'busy') await otherRun(app, result.message || '');
         paint(app); return;
       }
       const action = args ? args[3] : result.action;  // {} runs the last failed apply or action again
+      s.replay = !args && typeof request.id === 'string';
       await started(app, result, action ? { state: 'queued', kind: 'action', action, changes: [] }
         : { state: 'queued', kind: 'settings', changes: result.changes || [] });
     } catch (e) {
@@ -672,7 +708,15 @@ window.woowPackageSettings = (() => {
     }
     section.append(form);
     if (actions.length) section.append(actionsBlock(app, s, actions, busy));
-    const reload = button('重新讀取設定', 'link', () => { s.invalid = ''; s.fieldError = ''; const pending = load(app, true); paint(app); pending.then(() => { if (!s.readFailed && !s.unconfirmed) s.notice = ''; paint(app); }); });
+    const reload = button('重新讀取設定', 'link', () => {
+      s.invalid = ''; s.fieldError = ''; const pending = load(app, true); paint(app);
+      pending.then(() => {
+        if (!s.readFailed && !s.unconfirmed) s.notice = '';
+        // A refusal as busy whose read failed: the run in the way ended before this read.
+        if (!s.readFailed && s.refused && !running(s)) { s.refused = false; s.notice = `${who(app)}：${OTHER_ENDED}`; }
+        paint(app);
+      });
+    });
     reload.disabled = Boolean(s.loading) || s.applying || running(s);
     section.append(reload);
     if (s.focus) {  // once, after a refusal: the field to fix, in view
