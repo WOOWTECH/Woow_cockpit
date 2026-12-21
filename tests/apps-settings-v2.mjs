@@ -80,7 +80,7 @@ function fakeCockpit(){
       for(const k of request.clear||[])fx.values[k]={set:false};
       const changes=[...Object.keys(request.set||{}),...(request.clear||[])];fx.apply={state:'queued',kind:'settings',changes};fx.polls=0;
       return {ok:true,started:true,id:'r1',changes,install:changes.includes('timezone'),restart:['n8n.service']};}
-    if(cmd==='app-settings-action'){fx.apply={state:'queued',kind:'action',action:arg,changes:[]};fx.polls=0;return {ok:true,started:true,id:'r2',action:arg};}
+    if(cmd==='app-settings-action'){if(fx.next){const r=fx.next;fx.next=null;return r;}fx.apply={state:'queued',kind:'action',action:arg,changes:[]};fx.polls=0;return {ok:true,started:true,id:'r2',action:arg};}
     if(cmd==='app-settings-doc')return arg==='guide'?{ok:true,doc:'guide',path:'README.zh-TW.md',markdown:GUIDE,truncated:false}:{ok:true,doc:'changelog',path:'CHANGELOG.md',markdown:CHANGELOG,truncated:true};
     throw Error('unexpected '+cmd);};
   const later=fn=>window.syncTransport?queueMicrotask(fn):setTimeout(fn,5);
@@ -167,6 +167,7 @@ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROM
 try{
   const context=await browser.newContext({viewport:{width:1280,height:900},timezoneId:'Asia/Taipei'});
   await testTailscaleHostname(context, url);
+  await testOtherRun(context, url);
   const p=await context.newPage();
   const errors=[];p.on('pageerror',e=>errors.push(e.message));
   await p.addInitScript(fakeCockpit);
@@ -746,6 +747,83 @@ try{
 }finally{await browser.close();await new Promise(r=>server.close(r));}
 
 // Public describe() output, not the private manifest pattern. The owner still validates every value.
+// A second tab (or another admin) whose page still shows the last run while a newer one is going on: the package refuses
+// it as busy. The page then shows and follows the run in the way, keeps what was typed here, and sends nothing itself.
+async function testOtherRun(context, url) {
+  const p = await context.newPage();
+  await p.addInitScript(fakeCockpit);
+  p.on('dialog', dialog => dialog.accept());
+  await p.goto(url);
+  const fx = (f, arg) => p.evaluate(f, arg);
+  const count = verb => fx(v => window.calls.filter(c => c[1] === v).length, verb);
+  const form = p.getByRole('region', {name: 'n8n 設定'}), status = form.locator('.settings-apply'), notice = form.locator('.notice-line');
+  const save = form.getByRole('button', {name: '儲存並套用'}), port = form.locator('#setting-smtp_port');
+  const rows = () => form.locator('.env-row input').evaluateAll(list => list.map(n => n.value));
+  const BUSY = '設定正在套用中，請等目前的套用完成。';
+  const ENDED = '「n8n」（帳號 alice）：另一個作業已經結束；剛才在這裡送出的操作沒有執行，需要時請確認目前的設定後再送出一次。';
+  await fx(() => { window.fx.apply = {id: 'run-1', state: 'succeeded', kind: 'action', action: 'clear-redis', changes: [], finished_at: '2026-12-09T10:10:00+0800'}; });
+  await p.locator('#cards .card').filter({has: p.getByRole('heading', {name: 'n8n', exact: true})}).click();
+  await p.getByRole('button', {name: '設定', exact: true}).click();
+  await status.getByText('維護動作「清除 Redis 快取」已完成（2026/12/09 10:10）。', {exact: false}).waitFor();
+  await port.fill('2525');
+
+  // The other tab changed the environment variables; its run is still going on.
+  await fx(message => {
+    window.fx.hold = true;
+    window.fx.values.env_vars = [{name: 'FROM_OTHER_TAB', value: '1'}];
+    window.fx.apply = {id: 'run-2', state: 'running', kind: 'settings', changes: ['env_vars'], started_at: '2026-12-09T10:15:00+0800'};
+    window.fx.next = {ok: false, code: 'busy', field: '', message};
+  }, BUSY);
+  await form.getByRole('button', {name: '清除 Redis 快取'}).click();
+  await status.getByText('正在套用「自訂環境變數」…', {exact: false}).waitFor();
+  assert.doesNotMatch(await status.textContent(), /已完成/, 'the older run is not shown as the current state');
+  assert.equal(await notice.textContent(), BUSY);
+  assert.equal(await port.isDisabled(), true, 'locked while the other run is going on');
+  assert.equal(await form.getByRole('button', {name: '清除 Redis 快取'}).isDisabled(), true);
+
+  // It ends: its result and the values it stored are shown without pressing anything; the unsaved edit is kept.
+  await fx(() => {
+    window.fx.hold = false;
+    window.fx.values.env_vars = [{name: 'FROM_OTHER_TAB', value: '2'}];
+    window.fx.apply = {...window.fx.apply, state: 'succeeded', finished_at: '2026-12-09T10:16:30+0800'};
+  });
+  await status.getByText('上次套用（2026/12/09 10:16）已完成：自訂環境變數。', {exact: false}).waitFor({timeout: 20000});
+  assert.equal(await notice.textContent(), ENDED);
+  assert.equal(await port.inputValue(), '2525', 'an edit made here is not lost');
+  assert.equal(await port.isDisabled(), false);
+  assert.deepEqual(await rows(), ['FROM_OTHER_TAB', '2']);
+  assert.equal(await count('app-settings-action'), 1, 'nothing is sent again by itself');
+  assert.equal(await count('app-settings-apply'), 0);
+
+  // The other run had already ended when the page asked again.
+  await fx(message => {
+    window.fx.apply = {id: 'run-3', state: 'succeeded', kind: 'settings', changes: ['timezone'], finished_at: '2026-12-09T10:20:00+0800'};
+    window.fx.next = {ok: false, code: 'busy', field: '', message};
+  }, BUSY);
+  await save.click();
+  await status.getByText('上次套用（2026/12/09 10:20）已完成：時區。', {exact: false}).waitFor();
+  assert.equal(await notice.textContent(), ENDED);
+  assert.equal(await port.inputValue(), '2525');
+
+  // An installer started by hand leaves no run to show: its refusal stays and the form can be used.
+  const INSTALLER = '套件的安裝或升級程式正在執行，請等它結束後再試。';
+  await fx(message => { window.fx.next = {ok: false, code: 'busy', field: '', message}; }, INSTALLER);
+  const gets = await count('app-settings-get');
+  await save.click();
+  await notice.getByText(INSTALLER).waitFor();
+  assert.equal(await count('app-settings-get'), gets + 1);
+  assert.equal(await save.isDisabled(), false);
+
+  // Sent again: only the edit made here, not the other tab's variables; this page's own run clears it.
+  await save.click();
+  await status.getByText('已完成：SMTP 連接埠。', {exact: false}).waitFor({timeout: 20000});
+  const sent = await fx(() => window.inputs.filter(([verb]) => verb === 'app-settings-apply').map(([, input]) => JSON.parse(input)));
+  assert.deepEqual(sent.at(-1), {set: {smtp_port: 2525}, clear: [], confirm: []});
+  assert.equal(await notice.textContent(), '');
+  assert.deepEqual(await rows(), ['FROM_OTHER_TAB', '2']);
+  await p.close();
+}
+
 async function checkBotTurns(context, url) {
   const page=await context.newPage();
   const errors=[];
