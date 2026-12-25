@@ -188,6 +188,19 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.25.1：設定引擎 2.0.7（密碼第一次建立、失敗後自動回退）與 LiteLLM 規格
+
+服務管理 helper 接受套件內的設定引擎 2.0.7 做指定作業的重新套用，引擎正本更新到 2.0.7，通用設定表單會顯示「已回退」（PR #50）。三平台共同設定規格把 Podman LiteLLM 固定到已合併的新版（PR #51），只在來源與 CI 執行，不安裝到裝置。
+
+- **密碼第一次建立（PR #50，引擎 2.0.7）**：podman 4.9（Ubuntu 24.04）對還不存在的 secret 拒絕 `secret create --replace`，2.0.6 以前在全新安裝的主機上存不進第一次設定的密碼（例如 Headscale 的 ngrok Authtoken，結果開 ngrok 時被安裝程式的缺 secret 檢查擋下）。2.0.7 只對已存在的 secret 加 `--replace`。
+- **失敗後自動回退（PR #50，引擎 2.0.7）**：設定變更的背景作業失敗（安裝程式失敗，或重新啟動後服務沒有起來）時，引擎把這次變更的 env 鍵改回套用前的值，再以舊值重跑安裝程式或重新啟動被停下的服務。頁面在失敗原因下方寫「已回退：設定已改回套用前的值，服務以原本的設定執行」，同一次儲存的密碼不會改回，會列出欄位名稱；這時不提供「重新套用」。回退本身也失敗時，設定檔保留新值，可照舊「重新套用」。服務在重新啟動回報成功後才當掉的情況不會回退（2.0.6 也一樣，下一版處理）。規則見 [app-settings/README.md](../app-settings/README.md) 的「失敗後自動回退與密碼的第一次建立（引擎 2.0.7）」。
+- **helper**：`BOUND_REPLAY_ENGINES` 改為 2.0.3–2.0.7，只多認 2.0.7 這個確切版本。2026.12.22.1 的 helper 不認 2.0.7：遇到改用 2.0.7 的套件時，設定的讀取與儲存照常，「重新套用」回 `replay-unsupported`、不執行。
+- **套件端**：改用 2.0.7 的 Headscale、EMQX、n8n 套件（各自的 PR）在這一版發布之後才合併；Hermes 的同一更新等它自己的 CI 修好後再發。裝置先更新到這一版 Cockpit，再更新這些套件。
+- **三平台設定規格（PR #51）**：`app-settings/parity/` 的 Podman LiteLLM 固定到 Woow_podman_litellm `93795283`（已合併的 PR #16）：記錄等級只有 `ERROR`、`WARNING`（預設 `WARNING`），表單預設等於全新安裝的值（`WARNING`、30 天、API 說明頁關閉、後台登入 4 小時）；測試另外確認 LiteLLM 記錄等級三平台都只有兩級（HA 為小寫）。Podman Hermes 維持原本固定的提交。這些檔案不安裝到裝置。
+- 有 Apporo 雙入口的主機：這一版更新了共同後端的服務管理 helper，更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)）。
+- **怎麼更新**：沒有自動更新。在每台裝置的 Woow_cockpit checkout 依 [operations.md](operations.md) 執行 `git pull --ff-only origin main`、`sudo python3 scripts/manage.py plan`、`sudo python3 scripts/manage.py install`、`sudo python3 scripts/manage.py verify`。已設定過服務擁有者的裝置省略 `--service-owner` 會保留原本的帳號清單；有給這個參數時會取代整份清單（見 [services.md](services.md)）。安裝後登出再登入並強制重新整理。
+- 驗證：#50 的引擎、helper 與頁面單元測試（`tests/test_app_settings.py`、`tests/test_services.py`）與 CI 通過；在 Ubuntu 24.04、podman 4.9.3、Cockpit 的隔離 VM 上從真的設定頁試過：Headscale 全新安裝狀態存入 ngrok Authtoken（第一次建立不加 `--replace`、第二次加）、開 ngrok 失敗後自動回退（env 與設定檔回到舊值、ngrok 容器移除、頁面「已回退」且沒有「重新套用」），並由作者以外的驗收者重跑通過。#51 的 `tests/test_settings_parity.py` 15 項與 `verify.py --public` 22 個固定來源通過。還沒有在實際裝置上安裝這一版驗收。
+
 ## 2026.12.22.1：設定頁的同時操作、引擎 2.0.6 與三平台設定規格
 
 「工具 → 應用軟體」的通用設定表單修正兩種同時操作的情況（PR #48），Tailscale 與 WoowTechBot 各有一個欄位改了顯示方式（PR #42、#46），Omnigent 設定頁補上和 HA 外掛的差異說明（PR #40）。服務管理 helper 接受套件內的設定引擎 2.0.6 做指定作業的重新套用，引擎正本更新到 2.0.6（PR #43）。另外新增三平台共同設定規格的檢查與 CI 工作（PR #44、#45、#47），只在來源與 CI 執行，不安裝到裝置。

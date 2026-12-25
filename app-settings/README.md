@@ -280,3 +280,11 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 兩者都遺失時無法區分既有安裝與全新安裝。應先核對原機安裝記錄，避免把遺失的標記當成變更網段的依據。
 這項保護不會啟動服務，也不會改寫既有的安裝標記。
 Cockpit helper 從 2026.12.22.1 起接受 2.0.6 做指定作業的重新套用，處理與 2.0.5 相同；較舊的 Cockpit 對 2.0.6 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.6 的套件。
+
+### 失敗後自動回退與密碼的第一次建立（引擎 2.0.7）
+
+- **密碼第一次建立**：podman 4.9（Ubuntu 24.04）對還不存在的 secret 拒絕 `podman secret create --replace`（"no secret data with ID"，結束碼 125），2.0.6 以前因此存不進第一次設定的密碼（例如 Headscale 全新安裝後的 ngrok Authtoken）。2.0.7 先查 secret 是否存在，只有已存在時才加 `--replace`，和 quadlet-lib 的 `ql_secret_ensure` 相同；第一種寫法失敗時依錯誤訊息再試另一種。
+- **失敗後自動回退**：儲存時引擎先把會改到的 env 檔留一份 0600 的副本。背景作業失敗（安裝程式結束碼非 0，或 `try-restart` 後服務沒有起來）時，只把這次變更的欄位對應的 env 鍵改回副本裡的值（其他鍵維持現狀，安裝程式可能寫過），再以舊值重跑安裝程式（`install` 欄位），或對 `runtime` 欄位 `reset-failed` 後重新啟動被那次 `try-restart` 停下或失敗的服務。作業狀態記 `rolled_back` 與 `kept`；頁面顯示「已回退」。podman secret 不會改回（引擎從不讀 secret 的值），這些欄位列在 `kept`，訊息寫明密碼維持這次的變更。回退本身也失敗時，env 檔寫回這次的新值，讓設定檔、作業紀錄與「重新套用」三者一致。
+- 已回退的作業不能「重新套用」（引擎拒絕，頁面也不提供）；副本在作業結束後刪除。重新套用與維護動作不留副本，不會回退。
+- 限制：服務在 `try-restart` 回報成功之後才當掉時，引擎看不到，不會回退（2.0.6 也一樣；下一版處理）。
+- Cockpit helper 從 2026.12.25.1 起接受 2.0.7 做指定作業的重新套用；較舊的 Cockpit 對 2.0.7 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.7 的套件。
