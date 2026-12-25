@@ -74,7 +74,11 @@ if tool == 'systemctl':
         sys.exit(0)
     if words[0] in ('restart', 'try-restart'):
         print('systemctl: restarted ' + ' '.join(words[1:]))
-        state['failed'] = state.get('failed', []) + [u for u in words[1:] if u in state.get('fail_on_restart', [])]
+        # fail_on_restart: every restart leaves the unit failed; fail_on_restart_once: only the first one
+        once = [u for u in words[1:] if u in state.get('fail_on_restart_once', [])]
+        failing = set(once) | {u for u in words[1:] if u in state.get('fail_on_restart', [])}
+        state['fail_on_restart_once'] = [u for u in state.get('fail_on_restart_once', []) if u not in once]
+        state['failed'] = [u for u in state.get('failed', []) if u not in words[1:]] + sorted(failing)
         save()
         sys.exit(state.get('restart_exit', 0))
     sys.exit(0)
@@ -92,6 +96,16 @@ if tool == 'podman':
     secrets = state.setdefault('secrets', {})  # name -> labels
     if args[:2] == ['secret', 'create']:
         record(stdin=sys.stdin.read())
+        # podman 4.9.3 (Ubuntu 24.04): --replace of a missing secret and a plain create of an existing one fail
+        if state.pop('appear_before_create', None):  # another program creates the secret meanwhile
+            secrets[args[-2]] = {}
+            save()
+        if '--replace' in args and args[-2] not in secrets:
+            print('Error: deleting secret : : no secret data with ID', file=sys.stderr)
+            sys.exit(125)
+        if '--replace' not in args and args[-2] in secrets:
+            print(f'Error: {args[-2]}: secret name in use', file=sys.stderr)
+            sys.exit(125)
         if state.get('edit_on_secret_create'):  # another program edits the env file meanwhile
             with open(state['edit_on_secret_create'], 'a', encoding='utf-8') as handle:
                 handle.write('# edited by install.sh meanwhile\n')
@@ -130,6 +144,7 @@ printf '{{"tool": "{name}", "argv": []}}\\n' >>"$SHIM_LOG"
 echo "{name}: rendering units <b>"
 code=0
 [[ -f $HOME/{name}-exit ]] && code=$(<"$HOME/{name}-exit")
+if [[ -f $HOME/{name}-exit-once ]]; then code=$(<"$HOME/{name}-exit-once"); rm -f -- "$HOME/{name}-exit-once"; fi
 exit "$code"
 '''
 
@@ -909,8 +924,8 @@ class Commands(unittest.TestCase):
             'N8N_SMTP_SENDER=n8n <noreply@example.com>', 'N8N_SMTP_SSL=true', 'N8N_SMTP_PORT=465'])
         self.assertEqual(stat.S_IMODE(self.p.env_file.stat().st_mode), 0o600)
         create = next(c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create'])
-        self.assertEqual((create['argv'], create['stdin']),
-                         (['secret', 'create', '--replace', '--label', 'io.woowtech.app=n8n', 'n8n-smtp-password', '-'],
+        self.assertEqual((create['argv'], create['stdin']),  # no secret yet: podman 4.9 refuses --replace for it
+                         (['secret', 'create', '--label', 'io.woowtech.app=n8n', 'n8n-smtp-password', '-'],
                           SECRET))
         run = next(c for c in self.p.calls('systemd-run'))
         self.assertEqual(run['argv'][:8], ['--user', '--quiet', '--collect', '--unit=n8n-settings-apply.service',
@@ -997,14 +1012,20 @@ class Commands(unittest.TestCase):
                          {'state': 'failed', 'code': 'install-failed', 'exit_code': 3})
         self.assertIn('install: rendering units <b>', status['log_tail'])
         self.assertIn('結束碼 3', status['error'])
+        # the rollback put TZ back and ran the installer again, which failed too: the new value stays, 重新套用 works
+        self.assertEqual((status['rolled_back'], status['kept']), (False, []))
+        self.assertIn('沒有改回套用前的設定', status['error'])
+        self.assertEqual(len(self.p.script_calls('install')), 2)
+        self.assertIn('TZ=Asia/Tokyo\n', self.p.env_file.read_text(encoding='utf-8'))  # the new value again
+        self.assertIn('kept the new values', (self.p.state / 'settings-apply.log').read_text(encoding='utf-8'))
         got = self.p.run('get')[1]['apply']
-        self.assertEqual((got['state'], got['code']), ('failed', 'install-failed'))
+        self.assertEqual((got['state'], got['code'], got['rolled_back']), ('failed', 'install-failed', False))
         (self.p.home / 'install-exit').unlink()
         code, data = self.apply({})
         self.assertEqual((code, data['again'], data['changes'], data['install']), (0, True, ['timezone'], True))
         self.assertEqual(self.p.status()['state'], 'succeeded')
         self.assertTrue(self.p.status()['again'])
-        self.assertEqual(len(self.p.script_calls('install')), 2)
+        self.assertEqual(len(self.p.script_calls('install')), 3)
         code, data = self.apply({})  # nothing failed any more
         self.assertEqual((code, data['code']), (1, 'no-change'))
         # a unit that fails after its try-restart (systemctl itself succeeded), and a try-restart that fails
@@ -1013,9 +1034,88 @@ class Commands(unittest.TestCase):
         status = self.p.status()
         self.assertEqual((status['state'], status['code']), ('failed', 'restart-failed'))
         self.assertIn('n8n.service', status['error'])
+        # the rollback started the unit again with the earlier value; it failed again: the new value stays
+        self.assertEqual(status['rolled_back'], False)
+        self.assertIn('n8n.service 仍無法啟動', status['error'])
+        self.assertIn('N8N_LOG_LEVEL=error\n', self.p.env_file.read_text(encoding='utf-8'))
         self.p.set_shim(loaded=N8N_UNITS, restart_exit=1)
         self.apply({'set': {'log_level': 'warn'}})
         self.assertEqual((self.p.status()['state'], self.p.status()['code']), ('failed', 'restart-failed'))
+        self.assertEqual(self.p.status()['rolled_back'], False)
+
+    def test_a_failed_restart_puts_the_key_back_and_starts_the_unit_again(self):
+        # try-restart left n8n.service failed; try-restart alone would skip a failed unit, so the rollback restarts it
+        self.p.set_shim(loaded=N8N_UNITS, fail_on_restart_once=['n8n.service'])
+        code, data = self.apply({'set': {'log_level': 'debug'}})
+        self.assertEqual((code, data['restart']), (0, N8N_UNITS))
+        status = self.p.status()
+        self.assertEqual({k: status[k] for k in ('state', 'code', 'rolled_back', 'kept')},
+                         {'state': 'failed', 'code': 'restart-failed', 'rolled_back': True, 'kept': []})
+        self.assertIn('已回退', status['error'])
+        self.assertNotIn('N8N_LOG_LEVEL=', self.p.env_file.read_text(encoding='utf-8'))
+        systemctl = [c['argv'] for c in self.p.calls('systemctl') if 'show' not in c['argv']]
+        # the others got the new value from the failed try-restart: try-restarted again with the earlier one
+        self.assertEqual(systemctl, [['--user', 'try-restart', *N8N_UNITS], ['--user', 'reset-failed', 'n8n.service'],
+                                     ['--user', 'restart', 'n8n.service'],
+                                     ['--user', 'try-restart', 'n8n-worker.service', 'n8n-webhook.service']])
+        self.assertEqual(self.p.shim()['failed'], [])
+        self.assertEqual(self.p.script_calls('install'), [])
+        code, data = self.apply({})
+        self.assertEqual((code, data['code']), (1, 'no-change'))
+
+    def test_a_failed_install_puts_the_changed_keys_back_and_runs_the_installer_again(self):
+        (self.p.home / 'install-exit-once').write_text('1')
+        code, data = self.apply({'set': {'timezone': 'Asia/Tokyo', 'log_level': 'debug'}})
+        self.assertEqual(code, 0)
+        status = self.p.status()
+        self.assertEqual({k: status[k] for k in ('state', 'code', 'rolled_back', 'kept')},
+                         {'state': 'failed', 'code': 'install-failed', 'rolled_back': True, 'kept': []})
+        self.assertIn('已自動改回套用前的設定', status['error'])
+        text = self.p.env_file.read_text(encoding='utf-8')
+        self.assertIn('TZ=Asia/Taipei\n', text)
+        self.assertNotIn('N8N_LOG_LEVEL=', text)  # it was not set before: removed again
+        calls = self.p.script_calls('install')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[-1].split('|')[2], 'timezone,log_level')
+        log = (self.p.state / 'settings-apply.log').read_text(encoding='utf-8')
+        self.assertIn('rolled back', log)
+        self.assertFalse([name for name in os.listdir(self.p.state) if name.startswith(('rollback-', 'settings-rollback'))])
+        code, data = self.apply({})  # nothing to run again: the values are the earlier ones
+        self.assertEqual((code, data['code']), (1, 'no-change'))
+        self.assertIn('已改回套用前的設定', data['error'])
+
+    def test_a_rollback_puts_back_only_the_changed_keys_and_never_a_secret(self):
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.app': 'n8n'}})
+        (self.p.home / 'install-exit-once').write_text('1')
+        with open(self.p.env_file, 'a', encoding='utf-8') as handle:
+            handle.write('N8N_EDITOR_BASE_URL=http://old\n')
+        code, data = self.apply({'set': {'timezone': 'UTC', 'smtp_password': SECRET}})
+        self.assertEqual(code, 0)
+        status = self.p.status()
+        self.assertEqual((status['rolled_back'], status['kept']), (True, ['smtp_password']))
+        self.assertIn('密碼不會改回：「SMTP 密碼」維持這次的變更。', status['error'])
+        create = [c for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create']]
+        self.assertEqual(len(create), 1)  # replaced once, never "restored"
+        self.assertEqual(create[0]['argv'][:3], ['secret', 'create', '--replace'])
+        text = self.p.env_file.read_text(encoding='utf-8')
+        self.assertIn('TZ=Asia/Taipei\n', text)
+        self.assertIn('N8N_EDITOR_BASE_URL=http://old\n', text)  # a key the run did not change stays as it is
+        self.assert_no_secret_anywhere(SECRET, [data])
+
+    def test_podman_49_gets_replace_only_for_a_secret_that_exists(self):
+        self.p.set_shim(loaded=N8N_UNITS)
+        code, data = self.apply({'set': {'smtp_password': 'first'}})  # no secret yet
+        self.assertEqual(code, 0, data)
+        code, data = self.apply({'set': {'smtp_password': 'second'}})  # it exists now
+        self.assertEqual(code, 0, data)
+        creates = [c['argv'] for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create']]
+        self.assertEqual([('--replace' in argv) for argv in creates], [False, True])
+        # created by someone else between inspect and create: one retry with --replace
+        self.p.set_shim(loaded=N8N_UNITS, appear_before_create=True)
+        code, data = self.apply({'set': {'smtp_password': 'third'}})
+        self.assertEqual(code, 0, data)
+        creates = [c['argv'] for c in self.p.calls('podman') if c['argv'][:2] == ['secret', 'create']]
+        self.assertEqual([('--replace' in argv) for argv in creates[2:]], [False, True])
 
     def test_a_run_that_could_not_start_keeps_the_values_and_runs_again(self):
         self.p.set_shim(loaded=N8N_UNITS, systemd_run='fail')
@@ -1392,7 +1492,7 @@ class Commands(unittest.TestCase):
                 code, data = self.apply(request)
                 self.assertEqual((code, data['code'], data['field']), (1, 'confirm-required', 'timezone'))
                 self.assertIn('會影響排程觸發的時間。', data['error'])
-        self.assertEqual(len(self.p.script_calls('install')), 1)  # nothing ran again
+        self.assertEqual(len(self.p.script_calls('install')), 2)  # the run and its rollback; nothing ran again
         self.assertEqual(self.apply({'set': {'log_level': 'debug'}, 'confirm': True})[1]['code'], 'input')
         code, data = self.apply({'confirm': True})
         self.assertEqual((code, data['again'], data['changes']), (0, True, ['timezone']))
@@ -1614,7 +1714,7 @@ class HoconPackage(unittest.TestCase):
         code, data = self.p.run('apply', stdin={'set': {'env_vars': entries}})
         self.assertEqual((code, data['changes'], data['restart']), (0, ['env_vars'], ['hocon-app.service']), data)
         code, data = self.p.run('get')
-        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.6', entries))
+        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.7', entries))
         self.assertTrue(self.p.env_file.read_text(encoding='utf-8').startswith(APP_ENV))
 
 

@@ -636,6 +636,13 @@ window.woowPackageSettings = (() => {
         : `上次${isAction ? '執行' : '套用'}${what}${time ? `（${time}）` : ''}失敗：${why}${typeof a.exit_code === 'number' ? `（結束碼 ${a.exit_code}）` : ''}。`), 'bad'));
       if (a.error) box.append(el('p', String(a.error), 'apply-error'));
       if (tail.length) box.append(el('p', '最後的紀錄：', 'muted'), el('pre', tail.slice(-40).join('\n'), 'log-tail'));
+      // Engine 2.0.7: a failed run put the changed values back and applied them again (a password stays the new one;
+      // the engine's error says which). Nothing is left to run again: the package refuses a replay.
+      if (a.state === 'failed' && a.rolled_back === true) {
+        const kept = (Array.isArray(a.kept) ? a.kept : []).filter(name => typeof name === 'string').map(name => labelOf(s, name)).join('、');
+        box.append(el('p', `已回退：設定已改回套用前的值，服務以原本的設定執行${kept ? `（${kept}除外：密碼不會改回，維持這次的變更）` : ''}；要再試請修改後按「儲存並套用」。`, 'notice-inline'));
+        return box;
+      }
       // The run's questions are asked again (the package refuses a replay without them): the confirm_change of the
       // fields it changes, or the action's confirm; answered, the replay sends {"confirm": true}. The replay names
       // the run shown here (its id): if another run is the last one by then (a second tab, another admin), the
