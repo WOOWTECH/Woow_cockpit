@@ -172,5 +172,10 @@ class SettingsParity(unittest.TestCase):
         self.assertEqual(self.profiles["litellm"]["ha"]["log_level"]["options"], ["error", "warning"])
 
 
+    def test_podman_headscale_does_not_offer_trace(self):
+        # At trace headscale writes pre-auth keys into its log: Podman offers what PaaS does (Woow_podman_vpn_headscale_package#17).
+        self.assertEqual(self.profiles["headscale"]["podman"]["log_level"]["options"], ["debug", "info", "warn", "error"])
+
+
 if __name__ == "__main__":
     unittest.main()

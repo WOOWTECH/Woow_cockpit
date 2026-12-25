@@ -138,7 +138,7 @@
   ],
   "podman/headscale": [
     "Woow_podman_vpn_headscale_package",
-    "8de3c0e744b7ffd9afc86ce2afca0153156ff2d0",
+    "9d65075c68fd8760340dc0f38a500572eca7114c",
     [
       "config/settings.json"
     ]
