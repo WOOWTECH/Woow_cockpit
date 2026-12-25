@@ -470,19 +470,19 @@
         "label": "MiniMax API 金鑰",
         "type": "password",
         "when": "runtime",
-        "policy": "ad3b306c7ddd443c84f200b6e15d6ae8de8f174e2390d8af6dc2b873eea0f018"
+        "policy": "aac6dfd5dae4a91c1571d5a911ca00857c8993bd94de2f9995c71fd4f94120ee"
       },
       "openrouter_api_key": {
         "label": "OpenRouter API 金鑰",
         "type": "password",
         "when": "runtime",
-        "policy": "4b9541390d310e6dacec70dee2b9776c3f21121594c15b81b4a196b23ca6c188"
+        "policy": "8ac6483c866d800bd13743e7eb23557ef299232adffc9b38b70e8f5bffb63e94"
       },
       "github_token": {
         "label": "GitHub token",
         "type": "password",
         "when": "runtime",
-        "policy": "f773d88a1df2ba573aa355cca816e03cd5b2a1362ef13f302b97b0e6bc773128"
+        "policy": "c76a5eaa7415b11eb60b2868c49b81b81baf70d1a1dd12d2d3db6ea9a9afccae"
       }
     }
   },
