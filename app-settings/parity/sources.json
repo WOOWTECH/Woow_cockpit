@@ -84,7 +84,7 @@
   ],
   "podman/litellm": [
     "Woow_podman_litellm",
-    "c8c2cb2653a774c3d9551e54689fdeb5dda91e33",
+    "937952837a677cb5e89c9887b490a08e0faa3b3f",
     [
       "config/settings.json",
       "config/litellm.env.example"
