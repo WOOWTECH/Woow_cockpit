@@ -703,7 +703,6 @@
         "type": "select",
         "default": "info",
         "options": [
-          "trace",
           "debug",
           "info",
           "warn",
@@ -711,7 +710,7 @@
         ],
         "when": "install",
         "required": true,
-        "policy": "64f9e6f228c954633d81f978c965bc2ace207f4d7072feed600e6cbc2f6748b3"
+        "policy": "ba8eca0eeb986aac8b9e9cc2c007e61651835476f7911803a0b1418ac93eb9be"
       },
       "magic_dns": {
         "label": "MagicDNS",
