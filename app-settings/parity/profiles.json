@@ -373,22 +373,19 @@
       "log_level": {
         "label": "記錄等級",
         "type": "select",
-        "default": "INFO",
+        "default": "WARNING",
         "options": [
-          "CRITICAL",
           "ERROR",
-          "WARNING",
-          "INFO",
-          "DEBUG"
+          "WARNING"
         ],
         "when": "install",
         "required": true,
-        "policy": "088e729b11bb667d86397fb82ffe6ce93fbc961512235104b5ca4f4ea4efc9fe"
+        "policy": "530e0621289487d6cb11b3b9f9262562f3d6300b47718f4bb6cb78b16bbd934c"
       },
       "spend_logs_retention": {
         "label": "用量紀錄保留期間",
         "type": "select",
-        "default": "90d",
+        "default": "30d",
         "options": [
           "7d",
           "30d",
@@ -398,19 +395,19 @@
         ],
         "when": "install",
         "required": true,
-        "policy": "a6755e2e3cdf985f110692fb6738662ffee4c2f2bd0009c0aafb716c5e5d7b9c"
+        "policy": "833d9ea1f9ae53c87b32dbe4de05c84e3faba12c83cbeada65aee1e277569266"
       },
       "api_docs": {
         "label": "API 說明頁（/docs）",
         "type": "boolean",
-        "default": true,
+        "default": false,
         "when": "install",
-        "policy": "0fed0bff5572899e6f87b0bbacef98b12ad8189bd5620ec78209860dc787a4d0"
+        "policy": "5d6d93bc9ee336132f6c4f14723ce2ec95069a5598da724e9299d0b43fba5049"
       },
       "ui_session_duration": {
         "label": "後台登入有效時間",
         "type": "select",
-        "default": "24h",
+        "default": "4h",
         "options": [
           "1h",
           "2h",
@@ -439,7 +436,7 @@
         ],
         "when": "install",
         "required": true,
-        "policy": "1ceeee4aab8c7d1ba443bb395fa1e8313446d6fa396560e1f44b48cbc6ee1f79"
+        "policy": "6494625899cdc319090bd773a662146cc2fa7b988c0f524b46266263ae041c9d"
       },
       "password_breach_check": {
         "label": "檢查密碼是否外洩",
@@ -473,19 +470,19 @@
         "label": "MiniMax API 金鑰",
         "type": "password",
         "when": "runtime",
-        "policy": "aac6dfd5dae4a91c1571d5a911ca00857c8993bd94de2f9995c71fd4f94120ee"
+        "policy": "ad3b306c7ddd443c84f200b6e15d6ae8de8f174e2390d8af6dc2b873eea0f018"
       },
       "openrouter_api_key": {
         "label": "OpenRouter API 金鑰",
         "type": "password",
         "when": "runtime",
-        "policy": "8ac6483c866d800bd13743e7eb23557ef299232adffc9b38b70e8f5bffb63e94"
+        "policy": "4b9541390d310e6dacec70dee2b9776c3f21121594c15b81b4a196b23ca6c188"
       },
       "github_token": {
         "label": "GitHub token",
         "type": "password",
         "when": "runtime",
-        "policy": "c76a5eaa7415b11eb60b2868c49b81b81baf70d1a1dd12d2d3db6ea9a9afccae"
+        "policy": "f773d88a1df2ba573aa355cca816e03cd5b2a1362ef13f302b97b0e6bc773128"
       }
     }
   },

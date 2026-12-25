@@ -84,7 +84,7 @@
   ],
   "podman/litellm": [
     "Woow_podman_litellm",
-    "c8c2cb2653a774c3d9551e54689fdeb5dda91e33",
+    "37878ce1c9db5d5c0f2687510c240bfe03511183",
     [
       "config/settings.json",
       "config/litellm.env.example"
@@ -100,7 +100,7 @@
   ],
   "podman/hermes-agent": [
     "Woow_podman_hermes",
-    "f42e053be5ea94f863c87c7efc0115701a5c4be7",
+    "cfb1d8be7ea4a2535204ed43406a7597c6a3226a",
     [
       "config/settings.json"
     ]

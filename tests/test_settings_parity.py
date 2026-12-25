@@ -157,14 +157,19 @@ class SettingsParity(unittest.TestCase):
             self.assertEqual(field["options"], hours)
         self.assertEqual(self.profiles["litellm"]["ha"]["ui_session_duration"]["default"], "4h")
 
-    def test_legacy_defaults_do_not_change_new_install_policy(self):
+    def test_form_defaults_are_the_new_install_values(self):
+        # Woow_podman_litellm: config/settings.json defaults equal config/litellm.env.example; an older env file's
+        # missing keys are filled by its installer (scripts/render-args.sh), never by the form default.
         defaults = {r["key"]: r["freshTarget"] for r in self.layout["litellm"] if "freshTarget" in r}
         self.assertEqual(defaults, {"api_docs": False, "ui_session_duration": "4h",
                                     "log_level": "WARNING", "spend_logs_retention": "30d"})
-        legacy = self.profiles["litellm"]["podman"]
-        self.assertEqual({k: legacy[k]["default"] for k in defaults},
-                         {"api_docs": True, "ui_session_duration": "24h",
-                          "log_level": "INFO", "spend_logs_retention": "90d"})
+        podman = self.profiles["litellm"]["podman"]
+        self.assertEqual({k: podman[k]["default"] for k in defaults}, defaults)
+
+    def test_litellm_log_levels_match_paas_and_ha(self):
+        # PaaS offers ERROR and WARNING, the HA add-on error and warning (accepted: case only).
+        self.assertEqual(self.profiles["litellm"]["podman"]["log_level"]["options"], ["ERROR", "WARNING"])
+        self.assertEqual(self.profiles["litellm"]["ha"]["log_level"]["options"], ["error", "warning"])
 
 
 if __name__ == "__main__":
