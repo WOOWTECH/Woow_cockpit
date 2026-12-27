@@ -280,12 +280,12 @@
         "default": "info",
         "options": [
           "info",
-          "debug",
           "warn",
           "error",
-          "critical"
+          "critical",
+          "debug"
         ],
-        "policy": "a61f187fd7a497798b023f98f546add5fad7a450edd7535ac647ce1f6887f3a3"
+        "policy": "7b041fe76bec5ed0387d7f6ab55ccea54d833ab85b28d06247ca4e75d18bc34b"
       }
     },
     "podman": {
@@ -452,7 +452,7 @@
       "minimax_api_key": {
         "label": "MiniMax API 金鑰",
         "type": "password",
-        "policy": "8d7bb8b438d0fd8e6158294f217be36e4d167c3a09a3ccf3b6ef84613439ba0b"
+        "policy": "a9311e0a568577143d1b24c571fe65640d28e725975bac043b614e9aed4befe3"
       },
       "openrouter_api_key": {
         "label": "OpenRouter API 金鑰",
@@ -508,7 +508,7 @@
         "label": "時區",
         "type": "text",
         "default": "",
-        "policy": "de2ec5c6e5123ba382b1dae259e37af93531fdf9c73217e49316fdedc6293fe9"
+        "policy": "635159795210d16934de18f7877948274e539f826e0723501deabe9c015d37d1"
       },
       "log_level": {
         "label": "日誌等級",
@@ -523,7 +523,7 @@
           "error",
           "fatal"
         ],
-        "policy": "8df41b8d30cc6a02cc47248a16beba11f725e11b542ed8ba996d80fd6ca78984"
+        "policy": "5693c64b67dc8c9f0c23b89487b5ce40b2d28b53ed38dd402fd87a9fd648a2ce"
       },
       "git_user_name": {
         "label": "Git 作者名稱",
@@ -627,7 +627,7 @@
           "warn",
           "error"
         ],
-        "policy": "cb28487bd23a1ede12500ef523ee44b217defb9b782441f2981d0a05d17945e3"
+        "policy": "22d2e0f047c3f436e1f00ca4d0f0b763f2d984a066c5cd382cc6bd298655f987"
       },
       "magic_dns": {
         "label": "MagicDNS",
@@ -668,13 +668,13 @@
         "label": "IPv4 網段",
         "type": "text",
         "default": "100.64.0.0/10",
-        "policy": "bb823cda9d3729a9fbad411c4b7e2f209c4d9f93c393a5a810eb592f9175114e"
+        "policy": "ab644341322b2c25f245b933a0b57f9de3e01a5f53a087a9a3ebc4709c8dcd09"
       },
       "ipv6_prefix": {
         "label": "IPv6 網段",
         "type": "text",
         "default": "fd7a:115c:a1e0::/48",
-        "policy": "ec4d57c1417eaaa37f3e4398cc5dca561a62ef7f905243499b6a53a1faaed2bd"
+        "policy": "d0a062c2ae6f5a53d9202efce23d671310275071a48ffb87ddcb4613bc811694"
       },
       "ngrok_enabled": {
         "label": "對外 VPN 登入網址（ngrok）",
@@ -860,7 +860,7 @@
           "error",
           "fatal"
         ],
-        "policy": "5671ee9c1b5ff0002d67072ea7477a36d2a686931554ff8b6d90c98021fd3641"
+        "policy": "3c1a94afde0cb6decf9e800cce6da99a084569ee5454a94fd35dd12ad882807e"
       }
     },
     "podman": {
@@ -876,7 +876,7 @@
         "type": "boolean",
         "default": false,
         "when": "runtime",
-        "policy": "6342a59624e7fe279684017d43d68c5ed00cc077dc730b5c5f6fafe2ce80ffc4"
+        "policy": "2dcb461f08683e41f99e072090eeedadc14776a85141355b23e7ea29fbd08766"
       },
       "log_level": {
         "label": "記錄等級",

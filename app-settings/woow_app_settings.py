@@ -12,7 +12,8 @@ its service helper as the app's owner, never as root:
                                      the values (a podman secret, or the env file, mode 0600), then, in the transient
                                      user unit <app>-settings-apply.service, run the package installer for install
                                      fields and try-restart the units runtime fields declare (a stopped app stays
-                                     stopped); {} runs the last failed or interrupted run again, and asks its
+                                     stopped), then watch them for a moment; a failed run puts the env keys back;
+                                     {} runs the last failed or interrupted run again, and asks its
                                      questions again: {"confirm": true} when the run changes a confirm_change field
                                      or is an action with confirm
   settings.py action <id>            stdin {"confirm": true}: run a declared maintenance action the same way
@@ -45,7 +46,7 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-ENGINE_VERSION = '2.0.7'
+ENGINE_VERSION = '2.0.8'
 PROTOCOL = 2
 MAX_INPUT = 64 * 1024
 MAX_MANIFEST = 256 * 1024
@@ -151,6 +152,16 @@ STATUS_FILE, REQUEST_FILE, LOG_FILE, LOCK_FILE = ('settings-apply.json', 'settin
 ROLLBACK_FILE = 'settings-rollback.json'
 ROLLBACK_CODES = ('install-failed', 'restart-failed')  # a timeout leaves the state unknown: nothing is put back
 ROLLBACK_MIN_SECONDS = 120  # of the run's apply_timeout left for putting the env keys back and applying them again
+# After a try-restart systemctl reported done, the units are watched this long: a Podman Quadlet service is active as
+# soon as its container starts, so an app that exits on its new settings a moment later (and Restart= starts it again
+# and again) is only seen here. A unit that stops, fails, waits in auto-restart or whose NRestarts grows within the
+# window failed its restart. WATCH_INTERVAL: seconds between two looks.
+RESTART_SETTLE_SECONDS, WATCH_INTERVAL = 15, 1
+WATCH_PROPERTIES = ('ActiveState', 'SubState', 'NRestarts')
+# The states of a watched unit that still run; anything else after the try-restart (inactive, deactivating, failed)
+# is a unit that stopped.
+WATCH_RUNNING = ('active', 'activating', 'reloading', 'refreshing')
+NRESTARTS = re.compile(r'[0-9]{1,9}\Z')
 MISSING = object()
 
 
@@ -1178,6 +1189,46 @@ class Context:
         code, out, _ = self.call(['systemctl', '--user', 'show', f'--property={name}', '--value', unit], timeout=30)
         return out.strip() if code == 0 else ''
 
+    def unit_properties(self, unit, names):
+        """{name: value} of the properties systemd reports for the unit (systemd leaves out a property the unit type
+        does not have: a timer has no Type); {} when systemctl fails or answers in any other shape."""
+        code, out, _ = self.call(['systemctl', '--user', 'show', *(f'--property={name}' for name in names), unit],
+                                 timeout=30)
+        if code != 0 or len(out) > 4096:
+            return {}
+        fields = {}
+        for line in out.splitlines():
+            if not line:
+                continue
+            key, sep, value = line.partition('=')
+            if not sep or key not in names or key in fields:
+                return {}
+            fields[key] = value
+        return fields
+
+    def installed_units(self):
+        """The units the package's installed Quadlet and unit files make (quadlet-lib's manifest: "<sha256>  <path>"
+        lines; x.container -> x.service, x.volume -> x-volume.service, ...); None when the manifest cannot be read."""
+        try:
+            got = read_regular(self.quadlet_dir() / 'manifest', MAX_ENV_FILE, 'manifest')
+        except (Refusal, OSError):
+            return None
+        if not got:
+            return None
+        units = set()
+        for line in got[0].decode('utf-8', errors='replace').splitlines():
+            name = line.partition('  ')[2].rpartition('/')[2]
+            stem, dot, kind = name.rpartition('.')
+            if not dot or not stem:
+                continue
+            if kind in ('container', 'kube'):
+                units.add(f'{stem}.service')
+            elif kind in ('volume', 'network', 'image'):
+                units.add(f'{stem}-{kind}.service')
+            elif kind in ('service', 'timer', 'target', 'socket', 'path', 'slice'):
+                units.add(name)
+        return units
+
     def secret_state(self, name):
         """'set' when the podman secret holds a value someone set, 'placeholder' for a package placeholder (label
         io.woowtech.placeholder=true), 'missing' when podman answers that there is no such secret; None for any other
@@ -1349,13 +1400,30 @@ def package_version(ctx, manifest):
 
 
 def pending_restart(ctx):
-    """Units quadlet-lib still has to restart (an install with --no-start, or units it held)."""
+    """Units quadlet-lib still has to restart (an install with --no-start, or units it held). Left out: a unit this host
+    does not have and no installed file of the package makes (quadlet-lib keeps a unit it was told about even when the
+    installer did not install it: n8n-worker-runners.service of an n8n in regular mode), and a oneshot service (a job
+    its timer starts, like a backup: it reads its changed unit file at its next run, there is nothing to restart). A
+    unit systemd cannot say anything about is listed."""
     try:
         got = read_regular(ctx.quadlet_dir() / 'pending-restart', MAX_SMALL_FILE, 'pending-restart')
     except (Refusal, OSError):
         return []
     names = got[0].decode('utf-8', errors='replace').split() if got else []
-    return sorted({name for name in names if PENDING_UNIT.fullmatch(name)})[:50]
+    names = sorted({name for name in names if PENDING_UNIT.fullmatch(name)})[:50]
+    installed = None
+    pending = []
+    for name in names:
+        fields = ctx.unit_properties(name, ('LoadState', 'Type'))
+        if fields.get('LoadState') == 'not-found':
+            if installed is None:
+                installed = ctx.installed_units() or set()
+            if name not in installed:
+                continue
+        elif fields.get('LoadState') == 'loaded' and fields.get('Type') == 'oneshot':
+            continue
+        pending.append(name)
+    return pending
 
 
 def clean_status(status):
@@ -1849,7 +1917,46 @@ def restart_units(ctx, units, log, deadline):
         refusal = Refusal('restart-failed', f'重新啟動 {"、".join(failed or running)} 失敗，請查看紀錄或「日誌」。')
         refusal.units = running  # they were running before: a rollback starts again the ones the restart stopped
         raise refusal
+    crashed = watch_units(ctx, running, log, deadline)
+    if crashed:
+        refusal = Refusal('restart-failed', f'{"、".join(crashed)} 重新啟動後隨即停止或不斷重新啟動，請查看紀錄或「日誌」。')
+        refusal.units, refusal.crashed = running, crashed  # a rollback restarts the crashed ones, not a try-restart
+        raise refusal
     log.write(f'{now()} restarted\n')
+
+
+def watch_units(ctx, units, log, deadline, settle=None):
+    """The units, just (try-)restarted with success, that stop, fail, wait in auto-restart or are restarted by systemd
+    (NRestarts grows) within settle seconds (RESTART_SETTLE_SECONDS; less when the run's deadline comes first). Ends
+    as soon as one does. A unit whose NRestarts systemd does not report is not watched (and logged so)."""
+    settle = RESTART_SETTLE_SECONDS if settle is None else settle
+    baseline = {}
+    for unit in units:
+        count = ctx.unit_properties(unit, WATCH_PROPERTIES).get('NRestarts', '')
+        if NRESTARTS.fullmatch(count):
+            baseline[unit] = int(count)
+        else:
+            log.write(f'{now()} cannot watch {unit}: systemd does not report its restarts\n')
+    end = min(time.monotonic() + settle, deadline)
+    if not baseline or end <= time.monotonic():
+        return []
+    log.write(f'{now()} watching {" ".join(baseline)} for {settle}s\n')
+    while True:
+        crashed = []
+        for unit, count in baseline.items():
+            fields = ctx.unit_properties(unit, WATCH_PROPERTIES)
+            active, sub, restarts = (fields.get(name, '') for name in WATCH_PROPERTIES)
+            if not fields:
+                continue  # systemctl did not answer this time; the next look decides
+            if active not in WATCH_RUNNING or sub == 'auto-restart' or \
+                    (NRESTARTS.fullmatch(restarts) and int(restarts) > count):
+                log.write(f'{now()} {unit} did not stay up: ActiveState={active} SubState={sub} '
+                          f'NRestarts={count}->{restarts}\n')
+                crashed.append(unit)
+        left = end - time.monotonic()
+        if crashed or left <= 0:
+            return crashed
+        time.sleep(min(WATCH_INTERVAL, left))
 
 
 def install_argv(ctx, manifest, changes):
@@ -1871,14 +1978,15 @@ def install_argv(ctx, manifest, changes):
     return argv
 
 
-def roll_back(ctx, request, log, budget, restarted=()):
+def roll_back(ctx, request, log, budget, restarted=(), crashed=()):
     """After a failed settings run: put the env keys of the fields it changed back to the values the apply kept a copy
     of (other keys stay as they are now: the installer may have written some), then run the installer (install
     fields) and try-restart the units (runtime fields) again with them. restarted: the units the failed try-restart
     acted on (they were running before it); the ones it left stopped or failed are started again (reset-failed and
-    restart), since try-restart leaves a unit that is not running alone. Podman secrets are not put back (the engine
-    never reads their values): their fields are listed as kept. {} when the run kept no copy (a replay, an engine
-    before 2.0.7)."""
+    restart), since try-restart leaves a unit that is not running alone; so are the ones that stopped or kept being
+    restarted by systemd right after it (crashed), and they are watched again. Podman secrets are not put back (the
+    engine never reads their values): their fields are listed as kept. {} when the run kept no copy (a replay, an
+    engine before 2.0.7)."""
     index = read_json_file(ctx.state_file(ROLLBACK_FILE))
     if not index or index.get('id') != request['id'] or not isinstance(index.get('files'), list):
         return {}
@@ -1931,13 +2039,16 @@ def roll_back(ctx, request, log, budget, restarted=()):
             if code:
                 raise Refusal('rollback-failed', f'改回套用前的設定後，安裝程式（{name}）也停止了（結束碼 {code}）。')
         units = [u for u in request.get('restart', []) if isinstance(u, str) and u in manifest['units']]
-        revive = [u for u in units if u in restarted and ctx.unit_property(u, 'ActiveState') not in RUNNING_STATES]
+        revive = [u for u in units if u in restarted and
+                  (u in crashed or ctx.unit_property(u, 'ActiveState') not in RUNNING_STATES)]
         if revive:
             log.write(f'{now()} restart {" ".join(revive)} (stopped by the failed restart)\n')
             run_logged(ctx, ['systemctl', '--user', 'reset-failed', *revive], log, 30)
             code = run_logged(ctx, ['systemctl', '--user', 'restart', *revive], log,
                               min(600, deadline - time.monotonic()))
             down = [u for u in revive if ctx.unit_property(u, 'ActiveState') not in RUNNING_STATES]
+            if not code and not down:
+                down = watch_units(ctx, revive, log, deadline)
             if code or down:
                 raise Refusal('rollback-failed', f'改回套用前的設定後，{"、".join(down or revive)} 仍無法啟動。')
         restart_units(ctx, [u for u in units if u not in revive], log, deadline)
@@ -2016,7 +2127,7 @@ def cmd_run(ctx):
             if request['kind'] == 'settings' and refusal.code in ROLLBACK_CODES:
                 try:
                     back = roll_back(ctx, request, log, deadline - time.monotonic(),
-                                     getattr(refusal, 'units', ()))
+                                     getattr(refusal, 'units', ()), getattr(refusal, 'crashed', ()))
                 except Exception as error:  # never the message; the run is still recorded as failed
                     back = {'rolled_back': False, 'rollback_error': f'改回設定時發生錯誤（{type(error).__name__}）。'}
                 if back:

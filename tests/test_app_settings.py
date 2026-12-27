@@ -64,6 +64,20 @@ if tool == 'systemctl':
             active = 'active' if unit in state.get('active', []) else 'inactive'
             print(f'LoadState={load}\nActiveState={active}')
             sys.exit(0)
+        unit = words[-1]
+        if '--value' not in words and unit in state.get('props', {}):
+            # several properties: the KEY=VALUE lines of the ones the state has for the unit. A unit that crashed after
+            # its restart (crash_after_restart) reports NRestarts 0 on the first look, then 1 in auto-restart.
+            props = dict(state['props'][unit])
+            looks = state.setdefault('looks', {})
+            if unit in state.get('crashing', []):
+                looks[unit] = looks.get(unit, 0) + 1
+                if looks[unit] > 1:
+                    props.update(ActiveState='activating', SubState='auto-restart', NRestarts='1')
+                save()
+            names = [word.split('=', 1)[1] for word in words if word.startswith('--property=')]
+            print(''.join(f'{name}={props[name]}\n' for name in names if name in props), end='')
+            sys.exit(0)
         prop = next(word.split('=', 1)[1] for word in words if word.startswith('--property='))
         unit = words[-1]
         if prop == 'LoadState':
@@ -79,6 +93,16 @@ if tool == 'systemctl':
         failing = set(once) | {u for u in words[1:] if u in state.get('fail_on_restart', [])}
         state['fail_on_restart_once'] = [u for u in state.get('fail_on_restart_once', []) if u not in once]
         state['failed'] = [u for u in state.get('failed', []) if u not in words[1:]] + sorted(failing)
+        # crash_after_restart_once: the restart succeeds, then the unit crashes (a crash loop of Restart=); the next
+        # restart is healthy and reports no NRestarts (not watched)
+        crash = [u for u in words[1:] if u in state.get('crash_after_restart_once', [])]
+        state['crash_after_restart_once'] = [u for u in state.get('crash_after_restart_once', []) if u not in crash]
+        for unit in words[1:]:
+            if unit in state.get('crashing', []):
+                state['crashing'].remove(unit)
+                state.get('props', {}).get(unit, {}).pop('NRestarts', None)
+        state.setdefault('crashing', []).extend(crash)
+        state['looks'] = {u: n for u, n in state.get('looks', {}).items() if u not in words[1:]}
         save()
         sys.exit(state.get('restart_exit', 0))
     sys.exit(0)
@@ -1063,6 +1087,63 @@ class Commands(unittest.TestCase):
         code, data = self.apply({})
         self.assertEqual((code, data['code']), (1, 'no-change'))
 
+    def test_a_unit_that_crashes_after_its_restart_is_rolled_back(self):
+        # systemctl try-restart succeeds (a Quadlet service is active once its container starts), then n8n exits on the
+        # new value and Restart= keeps starting it: the watch sees auto-restart and a growing NRestarts
+        self.p.set_shim(loaded=N8N_UNITS, crash_after_restart_once=['n8n.service'],
+                        props={'n8n.service': {'ActiveState': 'active', 'SubState': 'running', 'NRestarts': '0'}})
+        code, data = self.apply({'set': {'log_level': 'debug'}})
+        self.assertEqual((code, data['restart']), (0, N8N_UNITS))
+        status = self.p.status()
+        self.assertEqual({k: status[k] for k in ('state', 'code', 'rolled_back', 'kept')},
+                         {'state': 'failed', 'code': 'restart-failed', 'rolled_back': True, 'kept': []})
+        self.assertIn('n8n.service 重新啟動後隨即停止或不斷重新啟動', status['error'])
+        self.assertIn('已回退', status['error'])
+        self.assertNotIn('N8N_LOG_LEVEL=', self.p.env_file.read_text(encoding='utf-8'))
+        systemctl = [c['argv'] for c in self.p.calls('systemctl') if 'show' not in c['argv']]
+        # in auto-restart it still counts as running for try-restart: the rollback restarts it itself
+        self.assertEqual(systemctl, [['--user', 'try-restart', *N8N_UNITS], ['--user', 'reset-failed', 'n8n.service'],
+                                     ['--user', 'restart', 'n8n.service'],
+                                     ['--user', 'try-restart', 'n8n-worker.service', 'n8n-webhook.service']])
+        log = (self.p.state / 'settings-apply.log').read_text(encoding='utf-8')
+        self.assertIn('watching n8n.service for 15s', log)
+        self.assertIn('n8n.service did not stay up: ActiveState=activating SubState=auto-restart NRestarts=0->1', log)
+        self.assertIn('cannot watch n8n-worker.service: systemd does not report its restarts', log)
+        self.assertIn('rolled back', log)
+        code, data = self.apply({})
+        self.assertEqual((code, data['code']), (1, 'no-change'))
+
+    def test_pending_restart_leaves_out_units_the_host_does_not_have_and_oneshot_jobs(self):
+        (self.p.quadlet / 'manifest').write_text(
+            'abc  /home/x/.config/containers/systemd/n8n.container\n'
+            'abc  /home/x/.config/containers/systemd/n8n-new.container\n'
+            'abc  /home/x/.config/containers/systemd/n8n-data.volume\n'
+            'abc  /home/x/.config/systemd/user/n8n-backup.service\n'
+            'abc  /home/x/.config/n8n/n8n-task-runners.json\n')
+        (self.p.quadlet / 'pending-restart').write_text(
+            'n8n.service\nn8n-worker-runners.service\nn8n-backup.service\nn8n-new.service\nn8n-data-volume.service\n'
+            'n8n-valkey.service\nbad/name\nn8n.service\n')
+        self.p.set_shim(loaded=N8N_UNITS, props={
+            'n8n.service': {'Type': 'notify', 'LoadState': 'loaded'},
+            'n8n-worker-runners.service': {'Type': 'simple', 'LoadState': 'not-found'},  # not on this host
+            'n8n-backup.service': {'Type': 'oneshot', 'LoadState': 'loaded'},  # its timer runs it
+            'n8n-new.service': {'Type': 'simple', 'LoadState': 'not-found'},  # installed, before a daemon-reload
+            'n8n-data-volume.service': {'Type': 'oneshot', 'LoadState': 'loaded'}})
+        # n8n-valkey.service: systemd answers nothing usable about it, so it stays listed
+        code, data = self.p.run('get')
+        self.assertEqual(code, 0)
+        self.assertEqual(data['pending_restart'], ['n8n-new.service', 'n8n-valkey.service', 'n8n.service'])
+        (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n-backup.service\n')
+        self.assertNotIn('pending_restart', self.p.run('get')[1])
+        # no readable manifest: a unit systemd does not know is left out only when no installed file makes it
+        (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n.service\n')
+        (self.p.quadlet / 'manifest').write_text('')
+        self.assertEqual(self.p.run('get')[1]['pending_restart'], ['n8n.service'])
+        # systemctl fails: every unit is listed, as before 2.0.8
+        self.p.set_shim(loaded=N8N_UNITS, show_exit=1)
+        (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n.service\n')
+        self.assertEqual(self.p.run('get')[1]['pending_restart'], ['n8n-worker-runners.service', 'n8n.service'])
+
     def test_a_failed_install_puts_the_changed_keys_back_and_runs_the_installer_again(self):
         (self.p.home / 'install-exit-once').write_text('1')
         code, data = self.apply({'set': {'timezone': 'Asia/Tokyo', 'log_level': 'debug'}})
@@ -1714,7 +1795,7 @@ class HoconPackage(unittest.TestCase):
         code, data = self.p.run('apply', stdin={'set': {'env_vars': entries}})
         self.assertEqual((code, data['changes'], data['restart']), (0, ['env_vars'], ['hocon-app.service']), data)
         code, data = self.p.run('get')
-        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, '2.0.7', entries))
+        self.assertEqual((code, data['engine'], data['values']['env_vars']), (0, engine.ENGINE_VERSION, entries))
         self.assertTrue(self.p.env_file.read_text(encoding='utf-8').startswith(APP_ENV))
 
 
@@ -1818,6 +1899,75 @@ class Engine204Manifests(unittest.TestCase):
             self.assertGreater(len(added), 10, app)
             pair = [{'name': 'FOO', 'value': 'a'}, {'name': 'foo', 'value': 'b'}]
             self.assertIsNone(self.outcome(engine, manifest, field, outside, pair))  # still two variables
+
+
+class WatchUnits(unittest.TestCase):
+    """watch_units in this process, with a fake clock and a fake systemctl show."""
+
+    class Ctx:
+        def __init__(self, answers):
+            self.answers = {unit: list(seq) for unit, seq in answers.items()}
+            self.looks = {unit: 0 for unit in answers}
+
+        def unit_properties(self, unit, names):
+            self.looks[unit] += 1
+            seq = self.answers[unit]
+            answer = seq.pop(0) if len(seq) > 1 else seq[0]
+            return {name: answer[name] for name in names if name in answer}
+
+    def watch(self, answers, deadline=1000.0, settle=None):
+        clock = [0.0]
+        ctx, log = self.Ctx(answers), io.StringIO()
+        with patch.object(engine.time, 'monotonic', lambda: clock[0]), \
+                patch.object(engine.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+            crashed = engine.watch_units(ctx, list(answers), log, deadline, settle)
+        return crashed, clock[0], ctx.looks, log.getvalue()
+
+    UP = {'ActiveState': 'active', 'SubState': 'running', 'NRestarts': '2'}
+
+    def test_a_unit_that_stays_up_is_watched_for_the_whole_window(self):
+        crashed, elapsed, looks, log = self.watch({'a.service': [self.UP]})
+        self.assertEqual((crashed, elapsed), ([], engine.RESTART_SETTLE_SECONDS))
+        self.assertEqual(looks['a.service'], engine.RESTART_SETTLE_SECONDS + 2)  # the baseline, then once a second
+        self.assertIn('watching a.service for 15s', log)
+        # a run whose deadline comes first watches until the deadline only
+        self.assertEqual(self.watch({'a.service': [self.UP]}, deadline=4.0)[:2], ([], 4.0))
+        self.assertEqual(self.watch({'a.service': [self.UP]}, deadline=0.0)[:3], ([], 0.0, {'a.service': 1}))
+        self.assertEqual(self.watch({'a.service': [self.UP]}, settle=0)[:2], ([], 0.0))
+
+    def test_a_unit_that_stops_fails_or_is_restarted_by_systemd_is_reported_at_once(self):
+        for later in ({'NRestarts': '3'}, {'SubState': 'auto-restart', 'ActiveState': 'activating'},
+                      {'ActiveState': 'inactive', 'SubState': 'dead'}, {'ActiveState': 'failed', 'SubState': 'failed'},
+                      {'ActiveState': 'deactivating', 'SubState': 'stop-sigterm'}):
+            with self.subTest(later=later):
+                crashed, elapsed, _, log = self.watch({'a.service': [self.UP, self.UP, self.UP, {**self.UP, **later}],
+                                                       'b.service': [self.UP]})
+                self.assertEqual((crashed, elapsed), (['a.service'], 2.0))
+                self.assertIn('a.service did not stay up', log)
+        # activating after a reload, with the same NRestarts: still up
+        busy = {**self.UP, 'ActiveState': 'activating', 'SubState': 'start-post'}
+        self.assertEqual(self.watch({'a.service': [self.UP, busy]})[0], [])
+
+    def test_units_systemd_does_not_report_on_are_not_watched(self):
+        crashed, elapsed, looks, log = self.watch({'a.service': [{'ActiveState': 'active'}], 'b.service': [{}]})
+        self.assertEqual((crashed, elapsed, looks), ([], 0.0, {'a.service': 1, 'b.service': 1}))
+        self.assertIn('cannot watch a.service', log)
+        self.assertIn('cannot watch b.service', log)
+        # a look systemctl does not answer decides nothing; the next one does
+        crashed, elapsed, _, _ = self.watch({'a.service': [self.UP, {}, {}, {**self.UP, 'NRestarts': '9'}]})
+        self.assertEqual((crashed, elapsed), (['a.service'], 2.0))
+        self.assertEqual(self.watch({'a.service': [self.UP, {}]})[:2], ([], engine.RESTART_SETTLE_SECONDS))
+
+    def test_unit_properties_reads_key_value_lines_only(self):
+        ctx = engine.Context.__new__(engine.Context)
+        for out, expected in (('ActiveState=active\nNRestarts=0\n', {'ActiveState': 'active', 'NRestarts': '0'}),
+                              ('NRestarts=0\n\nActiveState=active', {'ActiveState': 'active', 'NRestarts': '0'}),
+                              ('active\n', {}), ('Other=1\n', {}), ('NRestarts=0\nNRestarts=1\n', {}),
+                              ('NRestarts=' + 'x' * 5000, {})):
+            with self.subTest(out=out[:40]), patch.object(ctx, 'call', create=True, return_value=(0, out, '')):
+                self.assertEqual(ctx.unit_properties('a.service', ('ActiveState', 'NRestarts')), expected)
+        with patch.object(ctx, 'call', create=True, return_value=(1, 'NRestarts=0\n', '')):
+            self.assertEqual(ctx.unit_properties('a.service', ('NRestarts',)), {})
 
 
 class EngineIdentity(unittest.TestCase):
