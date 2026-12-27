@@ -293,4 +293,5 @@ Cockpit helper 從 2026.12.22.1 起接受 2.0.6 做指定作業的重新套用�
 
 - **重新啟動後才停止**：Podman Quadlet 的服務在容器一啟動就算 active，`systemctl try-restart` 因此回報成功；應用若讀到新設定隨即結束（`Restart=` 讓它反覆重新啟動），2.0.7 看不到。2.0.8 在 `try-restart` 成功後再觀察 15 秒（不超過作業期限），每秒讀一次 `ActiveState`、`SubState`、`NRestarts`：服務停止（inactive、deactivating、failed）、進入 `auto-restart`，或 `NRestarts` 比剛重新啟動時多，就當作重新啟動失敗（`restart-failed`），照上一節回退；回退時這些服務一律 `reset-failed` 後 `restart`，之後同樣觀察。systemd 沒有回報 `NRestarts` 的服務不觀察（紀錄寫 `cannot watch`）。每次有服務重新啟動的套用因此多花約 15 秒；啟動超過 15 秒才失敗的應用仍看不到。
 - **等待重新啟動的提示**：見上方 `pending_restart`。只影響 `get` 的回答與頁面提示，不改 quadlet-lib 的 `pending-restart` 檔。
-- Cockpit helper 接受 2.0.8 做指定作業的重新套用（重新套用與鎖的程式和 2.0.7 相同）；較舊的 Cockpit 對 2.0.8 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.8 的套件。
+- **回退紀錄的用字**：被觀察到停止的服務，紀錄寫「stopped or failed after this run's restart」；這次有改到密碼（podman secret）而回退後服務仍起不來時，訊息寫「改回套用前的設定（密碼除外）後…仍無法啟動」，因為密碼本來就不會改回。
+- Cockpit helper 從 2026.12.27.1 起接受 2.0.8 做指定作業的重新套用（重新套用與鎖的程式和 2.0.7 相同）；較舊的 Cockpit 對 2.0.8 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.8 的套件。
