@@ -109,6 +109,28 @@ try{
   await section.getByText('功能旗標最多 32 個（用 -名稱 關閉的也算，重複的只算一次）。').waitFor();
   assert.equal(await p.locator('#omnigent-features').getAttribute('aria-invalid'),'true');
   assert.equal(await section.getByText('at most 32 feature names').count(),0);
+  // Features are sent in the form the package stores (check_features, as the PaaS feature_list and the HA add-on):
+  // ASCII or full-width commas separate, names are trimmed, upper case ASCII is lowered, repeats count once.
+  const appliesBefore=await settingsCalls('app-settings-apply');
+  await p.locator('#omnigent-features').fill(' Usage_Page，harness_install，，USAGE_PAGE, ');
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('設定沒有變更。').waitFor();
+  assert.equal(await settingsCalls('app-settings-apply'),appliesBefore,'the stored names in another spelling are no change');
+  const thirtyTwo=Array.from({length:32},(_,i)=>`f${i}`);
+  for(const [typed,sent] of [['Usage_Page，-Automations, usage_page,','usage_page,-automations'],
+    ['usage_page，canvas','usage_page,canvas'],['，,，',''],
+    [thirtyTwo.join('，')+',F0，f31',thirtyTwo.join(',')],['Kelvin','Kelvin'],
+    ['a,'.repeat(513),'a,'.repeat(513)]]){
+    await fx(()=>{window.fx.next={ok:false,code:'features-invalid',field:'features',message:'refused'};});
+    await p.locator('#omnigent-features').fill(typed);
+    const sentBefore=await fx(()=>window.inputs.length);
+    await section.getByRole('button',{name:'儲存並套用'}).click();
+    await p.waitForFunction(n=>window.inputs.length>n,sentBefore);
+    await section.getByText(/功能旗標以逗號分隔/).waitFor();
+    const [sentVerb,sentInput]=await fx(()=>window.inputs.at(-1));
+    assert.equal(sentVerb,'app-settings-apply');
+    assert.deepEqual(JSON.parse(sentInput),{features:sent},typed);
+  }
   await p.locator('#omnigent-features').fill('usage_page,harness_install');
 
   // Password and URL: sent on stdin only, applied in the background, then reported.

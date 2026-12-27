@@ -132,13 +132,29 @@ window.woowAppSettings = (() => {
     }, POLL_MS);
   }
 
+  // The stored form of a features value, as the package's check_features (and the PaaS feature_list and the HA
+  // add-on) makes it: ASCII or full-width commas separate, names are trimmed, upper case ASCII is lowered (a non-ASCII
+  // name stays as typed, so the package refuses it), repeats are dropped. A value longer than 1024 characters is sent
+  // as typed for the package to refuse; so is anything else it refuses.
+  function featureList(value) {
+    if (value.length > 1024) return value;
+    const names = [];
+    for (const item of value.split(/[,\uff0c]/)) {
+      const entry = item.trim();
+      if (!entry) continue;
+      const name = /^[\x00-\x7f]*$/.test(entry) ? entry.toLowerCase() : entry;
+      if (!names.includes(name)) names.push(name);
+    }
+    return names.join(',');
+  }
+
   function changes(s) {
     const current = s.data.settings, out = {};
     for (const name of ENV_FIELDS) {
       if (!(name in s.draft)) continue;
       let value = String(s.draft[name]).trim();
       if (name === 'admin_username') value = value.toLowerCase();
-      if (name === 'features') value = value.split(',').map(x => x.trim()).filter(Boolean).join(',');
+      if (name === 'features') value = featureList(value);
       if (value !== current[name]) out[name] = value;
     }
     if (s.draft.admin_password) out.admin_password = s.draft.admin_password;
