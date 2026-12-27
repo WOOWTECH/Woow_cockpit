@@ -157,7 +157,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 - `problems`：env 檔裡現有的值有問題（`not-an-option`、`not-a-number`、`not-a-boolean`、`invalid-value`、`inconsistent`、`env-block-invalid`、`secret-unknown`），頁面照原值顯示並提示，使用者沒動的項目不會被改寫。
 - `readonly`：`first` 項目在套件安裝後為 true。
 - `apply.state`：`idle`、`queued`、`running`（附最後 12 行紀錄）、`succeeded`、`failed`（附最後 40 行紀錄）、`interrupted`（背景服務已不在，例如重新開機）。時間格式 `2026-12-09T10:15:00+0800`（與 PR #30 相同）。
-- `pending_restart`：quadlet-lib 記錄還沒重新啟動的服務（例如 `install.sh --no-start` 之後）。2.0.8 起不列主機上沒有、套件也沒有安裝它的檔案的服務（例如 n8n 非佇列模式的 `n8n-worker-runners.service`），也不列 `Type=oneshot` 的服務（計時器執行的工作，例如備份：下次執行就讀到新的服務檔，沒有東西要重新啟動）；systemd 答不出狀態的服務照列。
+- `pending_restart`：quadlet-lib 記錄還沒重新啟動的服務（例如 `install.sh --no-start` 之後）。2.0.8 起不列主機上沒有、套件也沒有安裝它的檔案的服務（例如 n8n 非佇列模式的 `n8n-worker-runners.service`），也不列 `Type=oneshot` 且 `RemainAfterExit=no` 的服務（計時器執行的工作，例如備份：下次執行就讀到新的服務檔，沒有東西要重新啟動）；`RemainAfterExit=yes` 的 oneshot（Quadlet 的 -volume／-network／-image 服務、佈建服務）照列，quadlet-lib 會重新啟動它們；systemd 答不出狀態的服務照列。對應安裝檔時也認 `.pod`、`.build`。這個欄位只影響頁面顯示，不影響套用時重新啟動哪些服務。
 
 ### apply 的規則
 
