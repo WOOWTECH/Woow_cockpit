@@ -188,6 +188,19 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.27.1：設定引擎 2.0.8（重新啟動後才停止也回退、等待重新啟動的提示）與三平台規格更新
+
+服務管理 helper 接受套件內的設定引擎 2.0.8 做指定作業的重新套用，引擎正本更新到 2.0.8，三平台共同設定規格的固定來源更新到各平台現行版本（PR #54）。
+
+- **重新啟動後才停止（引擎 2.0.8）**：2.0.7 只看 `systemctl try-restart` 的回報，Quadlet 服務在容器一啟動就算成功，應用讀到錯的設定隨即結束時看不到。2.0.8 在重新啟動成功後再觀察 15 秒，服務停止、失敗、進入 `auto-restart` 或重新啟動次數增加，就算失敗並照 2.0.7 的規則自動回退。每次有服務重新啟動的套用多花約 15 秒；啟動超過 15 秒才失敗的應用仍看不到。
+- **等待重新啟動的提示（引擎 2.0.8）**：不再列出主機上沒有、套件也沒安裝它檔案的服務（例如 n8n 非佇列模式的 runner），也不列計時器執行的一次性工作（`Type=oneshot` 且 `RemainAfterExit=no`，例如備份）；Quadlet 的 volume／network／image 服務與佈建服務照列。只影響頁面提示，不影響套用時重新啟動哪些服務。n8n、LiteLLM 更新後一直顯示「等待重新啟動」的情況因此消失。
+- **helper**：`BOUND_REPLAY_ENGINES` 改為 2.0.3–2.0.8，只多認 2.0.8 這個確切版本。2026.12.25.1 的 helper 不認 2.0.8：遇到改用 2.0.8 的套件時，設定的讀取與儲存照常，「重新套用」回 `replay-unsupported`、不執行。
+- **套件端**：改用 2.0.8 的 code-server、EMQX、LiteLLM、n8n、Nextcloud、Odoo、Pi Agent、Headscale、Tailscale、WoowTechBot 套件（各自的 PR）在這一版發布之後才合併；Hermes 的同一更新等它自己的 CI 修好後再發。裝置先更新到這一版 Cockpit，再更新這些套件。
+- **三平台設定規格**：`app-settings/parity/` 的 22 個固定來源改到各 repo 現行 main，PaaS 的 5 欄雜湊改成現行正式版範本；`verify.py --public` 通過。這些檔案不安裝到裝置。
+- 有 Apporo 雙入口的主機：這一版更新了共同後端的服務管理 helper，更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)）。
+- **怎麼更新**：沒有自動更新。在每台裝置的 Woow_cockpit checkout 依 [operations.md](operations.md) 執行 `git pull --ff-only origin main`、`sudo python3 scripts/manage.py plan`、`sudo python3 scripts/manage.py install`、`sudo python3 scripts/manage.py verify`。安裝後登出再登入並強制重新整理。
+- 驗證：引擎、helper 與規格單元測試（`tests/test_app_settings.py` 73 項、`tests/test_services.py` 61 項、`tests/test_settings_parity.py` 16 項）、`check_source` 與 CI 通過；在 Ubuntu 24.04、podman 4.9.3、Cockpit 的隔離 VM 上以 n8n、LiteLLM 試過：更新後「等待重新啟動」消失、從真的設定頁存記錄等級成功、故意設一個會讓 n8n 當掉的值時數秒內偵測到並自動回退（服務恢復正常、頁面顯示「已回退」），並由作者以外的驗收者重跑通過。其他 9 個套件只跑了單元測試與 CI。還沒有在實際裝置上安裝這一版驗收。
+
 ## 2026.12.25.1：設定引擎 2.0.7（密碼第一次建立、失敗後自動回退）與 LiteLLM 規格
 
 服務管理 helper 接受套件內的設定引擎 2.0.7 做指定作業的重新套用，引擎正本更新到 2.0.7，通用設定表單會顯示「已回退」（PR #50）。三平台共同設定規格把 Podman LiteLLM 固定到已合併的新版（PR #51），只在來源與 CI 執行，不安裝到裝置。
