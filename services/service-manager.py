@@ -38,6 +38,16 @@ APP_SETTINGS = {'pi-web.service': 'pi-agent', 'emqx.service': 'emqx', 'n8n.servi
 SCHEMA1_APPS = frozenset({'omnigent-server.service'})
 SETTINGS_FIELDS = {'admin_username': 128, 'admin_password': 1024, 'base_url': 2048, 'mcp_public_base_url': 2048,
                    'features': 1024}
+# A value longer than its size above or with a NUL is not passed on: the helper answers with the refusal the package
+# (scripts/settings.py) gives that field for it -- each size is at or above the package's own limit -- so the page
+# explains the field instead of reporting a helper error, which it must treat as an unconfirmed result.
+SETTINGS_FIELD_REFUSALS = {
+    'admin_username': ('username-invalid', '管理員帳號只能使用小寫英文字母、數字、「.」「_」「-」（最多 64 字），可再加上 @網域。'),
+    'admin_password': ('password-too-long', '密碼最多 1024 個字元。'),
+    'base_url': ('url-invalid', '網址需以 http:// 或 https:// 開頭並含主機名稱，且不能含帳密、空白、引號、反斜線、$ 或 %。'),
+    'mcp_public_base_url': ('url-invalid', '網址需以 http:// 或 https:// 開頭並含主機名稱，且不能含帳密、空白、引號、反斜線、$ 或 %。'),
+    'features': ('features-invalid', '功能旗標以逗號分隔，只能使用小寫英文字母、數字和底線；要關閉預設功能請寫 -名稱。')}
+SETTINGS_PASSWORD_CONTROL = ('password-control', '密碼不能包含換行或控制字元。')
 # Runs as the owner without a shell: finds the package the owner installed (~/.config/<package>/package-dir, one
 # absolute path ending in a newline, written by its install.sh) and executes its scripts/settings.py with the verb.
 # argv: woowtech-app-settings <package> <verb> [argument]. Exit 3 = this package has no settings contract.
@@ -159,6 +169,18 @@ ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.
 
 class ServiceError(Exception):
     pass
+
+
+class FieldRefusal(ServiceError):
+    """A protocol 1 value the helper does not pass on, refused the way the package refuses it: the page explains the
+    field. Nothing has run, so this is an answer, not an unconfirmed result."""
+
+    def __init__(self, field, code, message, names):
+        super().__init__(message)
+        self.field, self.code, self.names = field, code, names
+
+    def answer(self):
+        return {'ok': False, 'code': self.code, 'field': self.field, 'message': str(self)}
 
 
 def validate_unit(unit):
@@ -601,9 +623,13 @@ def settings_payload(raw):
         raise ServiceError('設定內容格式不正確。') from None
     if not isinstance(data, dict) or set(data) - set(SETTINGS_FIELDS):
         raise ServiceError('設定內容格式不正確。')
+    if not all(isinstance(value, str) for value in data.values()):
+        raise ServiceError('設定內容格式不正確。')
     for key, value in data.items():
-        if not isinstance(value, str) or len(value) > SETTINGS_FIELDS[key] or chr(0) in value:
-            raise ServiceError('設定內容格式不正確。')
+        if len(value) > SETTINGS_FIELDS[key] or chr(0) in value:
+            code, message = SETTINGS_PASSWORD_CONTROL if key == 'admin_password' and chr(0) in value \
+                else SETTINGS_FIELD_REFUSALS[key]
+            raise FieldRefusal(key, code, message, ','.join(sorted(data)))
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -885,7 +911,11 @@ def app_settings(scope, app_id, verb, raw=None):
             except ValueError:
                 legacy = None
             if not isinstance(legacy, dict) or not set(legacy) & {'set', 'clear', 'confirm'}:
-                payload = settings_payload(raw)  # protocol 1, exactly as before
+                try:
+                    payload = settings_payload(raw)  # protocol 1, exactly as before
+                except FieldRefusal as refused:
+                    audit(scope, app_id, f'settings-apply[{refused.names}]', 'refused:' + audit_code(refused.code))
+                    return refused.answer()
                 names = ','.join(sorted(json.loads(payload))) or 'again'
             else:
                 data = strict_object(raw)
