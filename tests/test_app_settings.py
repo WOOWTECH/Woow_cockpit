@@ -1118,31 +1118,69 @@ class Commands(unittest.TestCase):
             'abc  /home/x/.config/containers/systemd/n8n.container\n'
             'abc  /home/x/.config/containers/systemd/n8n-new.container\n'
             'abc  /home/x/.config/containers/systemd/n8n-data.volume\n'
+            'abc  /home/x/.config/containers/systemd/n8n-stack.pod\n'
+            'abc  /home/x/.config/containers/systemd/n8n-tools.build\n'
             'abc  /home/x/.config/systemd/user/n8n-backup.service\n'
             'abc  /home/x/.config/n8n/n8n-task-runners.json\n')
         (self.p.quadlet / 'pending-restart').write_text(
             'n8n.service\nn8n-worker-runners.service\nn8n-backup.service\nn8n-new.service\nn8n-data-volume.service\n'
-            'n8n-valkey.service\nbad/name\nn8n.service\n')
+            'n8n-valkey.service\nn8n-provision.service\nn8n-health.service\nn8n-stack-pod.service\n'
+            'n8n-tools-build.service\nbad/name\nn8n.service\n')
         self.p.set_shim(loaded=N8N_UNITS, props={
-            'n8n.service': {'Type': 'notify', 'LoadState': 'loaded'},
+            'n8n.service': {'Type': 'notify', 'LoadState': 'loaded', 'RemainAfterExit': 'no'},
             'n8n-worker-runners.service': {'Type': 'simple', 'LoadState': 'not-found'},  # not on this host
-            'n8n-backup.service': {'Type': 'oneshot', 'LoadState': 'loaded'},  # its timer runs it
+            # its timer runs it: a job that does not stay active, it reads its changed unit file at its next run
+            'n8n-backup.service': {'Type': 'oneshot', 'LoadState': 'loaded', 'RemainAfterExit': 'no'},
             'n8n-new.service': {'Type': 'simple', 'LoadState': 'not-found'},  # installed, before a daemon-reload
-            'n8n-data-volume.service': {'Type': 'oneshot', 'LoadState': 'loaded'}})
+            # Quadlet's -volume service stays active after it ran (RemainAfterExit=yes): quadlet-lib restarts it
+            'n8n-data-volume.service': {'Type': 'oneshot', 'LoadState': 'loaded', 'RemainAfterExit': 'yes'},
+            # a provisioning oneshot that stays active (like hermes-provision.service)
+            'n8n-provision.service': {'Type': 'oneshot', 'LoadState': 'loaded', 'RemainAfterExit': 'yes'},
+            # a oneshot whose RemainAfterExit systemd did not report: not known to need nothing, listed
+            'n8n-health.service': {'Type': 'oneshot', 'LoadState': 'loaded'},
+            # made by an installed .pod / .build file, before a daemon-reload
+            'n8n-stack-pod.service': {'Type': '', 'LoadState': 'not-found'},
+            'n8n-tools-build.service': {'Type': '', 'LoadState': 'not-found'}})
         # n8n-valkey.service: systemd answers nothing usable about it, so it stays listed
         code, data = self.p.run('get')
         self.assertEqual(code, 0)
-        self.assertEqual(data['pending_restart'], ['n8n-new.service', 'n8n-valkey.service', 'n8n.service'])
+        self.assertEqual(data['pending_restart'], ['n8n-data-volume.service', 'n8n-health.service', 'n8n-new.service',
+                                                   'n8n-provision.service', 'n8n-stack-pod.service',
+                                                   'n8n-tools-build.service', 'n8n-valkey.service', 'n8n.service'])
         (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n-backup.service\n')
         self.assertNotIn('pending_restart', self.p.run('get')[1])
+        # a timer's oneshot job alone is left out; a oneshot that stays active alone is listed
+        (self.p.quadlet / 'pending-restart').write_text('n8n-backup.service\n')
+        self.assertNotIn('pending_restart', self.p.run('get')[1])
+        (self.p.quadlet / 'pending-restart').write_text('n8n-data-volume.service\n')
+        self.assertEqual(self.p.run('get')[1]['pending_restart'], ['n8n-data-volume.service'])
+        # get only reads the list: the file quadlet-lib restarts from is left as it is
+        self.assertEqual((self.p.quadlet / 'pending-restart').read_text(), 'n8n-data-volume.service\n')
         # no readable manifest: a unit systemd does not know is left out only when no installed file makes it
         (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n.service\n')
         (self.p.quadlet / 'manifest').write_text('')
         self.assertEqual(self.p.run('get')[1]['pending_restart'], ['n8n.service'])
         # systemctl fails: every unit is listed, as before 2.0.8
         self.p.set_shim(loaded=N8N_UNITS, show_exit=1)
-        (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n.service\n')
-        self.assertEqual(self.p.run('get')[1]['pending_restart'], ['n8n-worker-runners.service', 'n8n.service'])
+        (self.p.quadlet / 'pending-restart').write_text('n8n-worker-runners.service n8n-backup.service n8n.service\n')
+        self.assertEqual(self.p.run('get')[1]['pending_restart'],
+                         ['n8n-backup.service', 'n8n-worker-runners.service', 'n8n.service'])
+
+    def test_a_failed_rollback_after_a_password_change_does_not_say_the_password_went_back(self):
+        # only the podman secret changed; n8n.service fails after the restart and again after the rollback's restart
+        self.p.set_shim(loaded=N8N_UNITS, secrets={'n8n-smtp-password': {'io.woowtech.app': 'n8n'}},
+                        fail_on_restart=['n8n.service'])
+        code, data = self.apply({'set': {'smtp_password': SECRET}})
+        self.assertEqual(code, 0)
+        status = self.p.status()
+        self.assertEqual({k: status[k] for k in ('state', 'code', 'rolled_back', 'kept')},
+                         {'state': 'failed', 'code': 'restart-failed', 'rolled_back': False, 'kept': ['smtp_password']})
+        self.assertIn('改回套用前的設定（密碼除外）後，n8n.service 仍無法啟動。', status['error'])
+        self.assertIn('密碼不會改回：「SMTP 密碼」維持這次的變更。', status['error'])
+        log = (self.p.state / 'settings-apply.log').read_text(encoding='utf-8')
+        self.assertIn("restart n8n.service (stopped or failed after this run's restart)", log)
+        self.assertNotIn('stopped by the failed restart', log)
+        self.assert_no_secret_anywhere(SECRET, [data])
 
     def test_a_failed_install_puts_the_changed_keys_back_and_runs_the_installer_again(self):
         (self.p.home / 'install-exit-once').write_text('1')
