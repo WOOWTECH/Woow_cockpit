@@ -13,7 +13,7 @@
     "log_level": "6f4be152d744fe674c52382775153db9893c3c056d3d641c8c44879c053e01cf",
     "smtp_host": "03371cf331d6ff91fcb6807e921704a1cac671811a6218a50a574aa7e1118c5d",
     "smtp_port": "03bc90e0c7b07a6494617705e4f2ed071b1582ec65ede96b4ccf0b30f7d5f6e2",
-    "smtp_ssl": "636aa15882fa0802b4af27fc0f188d726ee21e2234796ca50a9a53045b14aff0",
+    "smtp_ssl": "d89d9fcfc2970af3ce83063cd4f5c7f06fa4c03e07e48d61bf17d8684d23a6e6",
     "smtp_user": "1ef28c6966d069ec6e00f9412a135928cda8e5c1c12e820161263e405c0a8b13",
     "smtp_password": "8bb32413939130277f3998563bf6f6ad1d6f3e24691190d6b91d72fcc2d03f63",
     "smtp_sender": "8e4e85a33ff02054c148f9a9497bff16310acded2d23d2f14bd40519d9de3f22"
@@ -29,12 +29,12 @@
     "log_level": "098b5e014ff6b0c63bb2eb5efca531f32ac5d00b28a827c1b122351d33340298",
     "spend_logs_retention": "b440b7a40f71caea0926046069876ec718e9aacc7d5779cb7c30d00c7c462a02",
     "api_docs": "64315c25644d8407d4e952adb9d18ed7152f1cd605c5f4a5a8d5b1b652d26856",
-    "ui_session_duration": "8fd995032481ed474e302eb54f17655b8ea021b2721ea64f312bff15a967c9f7",
+    "ui_session_duration": "e4e38b8913822aa06a1a65144d6a256280a4dd9290cb976c350c62acf27b7c73",
     "password_breach_check": "84bfa7a50f879c75e15a8c5e9aeabf448e4c91b0b38d73e7d4c51bf04775f558"
   },
   "hermes-agent": {
-    "minimax_api_key": "57df63ef495ffe52d74e9683434e39d624d1391046710bdc987eecf4c820acf0",
-    "openrouter_api_key": "cbf9151cc88a22d5a8ab44c1bdab055d2af5639a1c3b48e8971645821374daea",
+    "minimax_api_key": "7e995c73c538e32cd28a0e7e43037c978ddd4d9b4059f5f976ec23d3008988bb",
+    "openrouter_api_key": "f94ec6ac3ee35864836414440a526067cfd24cbae1f992bb1deccaa67a8707db",
     "github_token": "8c16b3d5c57db172ffd06e86edf8eedb1ee4dda89a290a9a979de04701087658"
   },
   "omnigent": {
@@ -67,7 +67,7 @@
     "llm_gw_max_tokens": "3d65ce78dda685128ab737adfab0e2e7a7de8d108a12ca290f5a7e5be0635636"
   },
   "tailscale": {
-    "hostname": "d4005dd94e40f5e362aae82c473fb6f06924ec3d9597b3694c3b5e88b837d082",
+    "hostname": "ee49e6de823bf59b51cef015cb058fc677fb76ab8bae6e751d01a135e0380f8a",
     "no_logs": "ae3d9408ec41c574c473625b3d4de1235c1f86b6f2258d4368f96b016b497fed",
     "log_level": "1c64c4039a8dbafcb0c33184efec7c575ebdfad3be83bbf7d3992aaa9bed9cb3"
   }

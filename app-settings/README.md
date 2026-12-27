@@ -157,7 +157,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
 - `problems`：env 檔裡現有的值有問題（`not-an-option`、`not-a-number`、`not-a-boolean`、`invalid-value`、`inconsistent`、`env-block-invalid`、`secret-unknown`），頁面照原值顯示並提示，使用者沒動的項目不會被改寫。
 - `readonly`：`first` 項目在套件安裝後為 true。
 - `apply.state`：`idle`、`queued`、`running`（附最後 12 行紀錄）、`succeeded`、`failed`（附最後 40 行紀錄）、`interrupted`（背景服務已不在，例如重新開機）。時間格式 `2026-12-09T10:15:00+0800`（與 PR #30 相同）。
-- `pending_restart`：quadlet-lib 記錄還沒重新啟動的服務（例如 `install.sh --no-start` 之後）。
+- `pending_restart`：quadlet-lib 記錄還沒重新啟動的服務（例如 `install.sh --no-start` 之後）。2.0.8 起不列主機上沒有、套件也沒有安裝它的檔案的服務（例如 n8n 非佇列模式的 `n8n-worker-runners.service`），也不列 `Type=oneshot` 且 `RemainAfterExit=no` 的服務（計時器執行的工作，例如備份：下次執行就讀到新的服務檔，沒有東西要重新啟動）；`RemainAfterExit=yes` 的 oneshot（Quadlet 的 -volume／-network／-image 服務、佈建服務）照列，quadlet-lib 會重新啟動它們；systemd 答不出狀態的服務照列。對應安裝檔時也認 `.pod`、`.build`。這個欄位只影響頁面顯示，不影響套用時重新啟動哪些服務。
 
 ### apply 的規則
 
@@ -170,7 +170,7 @@ helper 以應用擁有者執行（`runuser -u <owner> -- env XDG_RUNTIME_DIR=…
   systemd-run --user --quiet --collect --unit=<app>-settings-apply.service --property=RuntimeMaxSec=<apply_timeout> \
     --description="Apply <app> settings (<id>)" -- /usr/bin/python3 -I <套件>/scripts/lib/woow_app_settings.py run
   ```
-  背景作業：有 install 項目就先執行安裝程式；再對 runtime 項目宣告、主機上已載入且**正在執行**的服務做 `systemctl --user try-restart`（維護動作的 `restart` 清單也一樣），並確認沒有進入 failed。使用者停止的應用不會被啟動（引擎從不 `start`／`restart`），下次啟動時才讀到新值。同一次套用同時有 install 與 runtime 項目時，順序固定是「安裝程式 → try-restart runtime 服務」；安裝程式自己也可能重新啟動同一個服務，所以這種少見情況下服務會重新啟動兩次，這是接受的取捨。
+  背景作業：有 install 項目就先執行安裝程式；再對 runtime 項目宣告、主機上已載入且**正在執行**的服務做 `systemctl --user try-restart`（維護動作的 `restart` 清單也一樣），並確認沒有進入 failed；2.0.8 起之後再觀察 15 秒（見下方「重新啟動後才停止」）。使用者停止的應用不會被啟動（引擎從不 `start`／`restart`），下次啟動時才讀到新值。同一次套用同時有 install 與 runtime 項目時，順序固定是「安裝程式 → try-restart runtime 服務」；安裝程式自己也可能重新啟動同一個服務，所以這種少見情況下服務會重新啟動兩次，這是接受的取捨。
 - 背景作業執行安裝程式與維護動作時，環境變數 `WOOW_SETTINGS_CHANGES` 是這次作業處理的設定鍵，以逗號分隔（例如 `login_server,hostname`；維護動作為空字串）。套件的安裝包裝可以據此決定額外參數，例如 Tailscale 只在身分欄位（已列在 `confirm` 而通過檢查）有變更時才加 `--allow-identity-change`。這個值只來自已通過驗證的變更，不要拿它當權限依據之外的用途，也不要用它重新讀取值（值一律從 env 檔或 secret 讀）。
 - 無法啟動背景作業時（`start-failed`）新值已經存好，`{}` 可以再試。
 - 已經存好一部分之後才失敗時（例如 secret 已寫入，env 檔卻在這期間被別的程式改了；或第二個 secret、第二個 env 檔寫入失敗），回 `partial`：訊息逐項說明哪些已保存、哪些沒有保存與原因。已保存的部分若需要重新啟動服務或執行安裝程式，會記成一次失敗的背景作業（`apply.code` 為 `partial`），按「重新套用」（`{}`）就會生效；沒有保存的項目要重新輸入。
@@ -286,5 +286,11 @@ Cockpit helper 從 2026.12.22.1 起接受 2.0.6 做指定作業的重新套用�
 - **密碼第一次建立**：podman 4.9（Ubuntu 24.04）對還不存在的 secret 拒絕 `podman secret create --replace`（"no secret data with ID"，結束碼 125），2.0.6 以前因此存不進第一次設定的密碼（例如 Headscale 全新安裝後的 ngrok Authtoken）。2.0.7 先查 secret 是否存在，只有已存在時才加 `--replace`，和 quadlet-lib 的 `ql_secret_ensure` 相同；第一種寫法失敗時依錯誤訊息再試另一種。
 - **失敗後自動回退**：儲存時引擎先把會改到的 env 檔留一份 0600 的副本。背景作業失敗（安裝程式結束碼非 0，或 `try-restart` 後服務沒有起來）時，只把這次變更的欄位對應的 env 鍵改回副本裡的值（其他鍵維持現狀，安裝程式可能寫過），再以舊值重跑安裝程式（`install` 欄位），或對 `runtime` 欄位 `reset-failed` 後重新啟動被那次 `try-restart` 停下或失敗的服務。作業狀態記 `rolled_back` 與 `kept`；頁面顯示「已回退」。podman secret 不會改回（引擎從不讀 secret 的值），這些欄位列在 `kept`，訊息寫明密碼維持這次的變更。回退本身也失敗時，env 檔寫回這次的新值，讓設定檔、作業紀錄與「重新套用」三者一致。
 - 已回退的作業不能「重新套用」（引擎拒絕，頁面也不提供）；副本在作業結束後刪除。重新套用與維護動作不留副本，不會回退。
-- 限制：服務在 `try-restart` 回報成功之後才當掉時，引擎看不到，不會回退（2.0.6 也一樣；下一版處理）。
+- 限制（2.0.7）：服務在 `try-restart` 回報成功之後才當掉時，引擎看不到，不會回退（2.0.6 也一樣）。2.0.8 處理，見下一節。
 - Cockpit helper 從 2026.12.25.1 起接受 2.0.7 做指定作業的重新套用；較舊的 Cockpit 對 2.0.7 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.7 的套件。
+
+### 重新啟動後才停止、等待重新啟動的提示（引擎 2.0.8）
+
+- **重新啟動後才停止**：Podman Quadlet 的服務在容器一啟動就算 active，`systemctl try-restart` 因此回報成功；應用若讀到新設定隨即結束（`Restart=` 讓它反覆重新啟動），2.0.7 看不到。2.0.8 在 `try-restart` 成功後再觀察 15 秒（不超過作業期限），每秒讀一次 `ActiveState`、`SubState`、`NRestarts`：服務停止（inactive、deactivating、failed）、進入 `auto-restart`，或 `NRestarts` 比剛重新啟動時多，就當作重新啟動失敗（`restart-failed`），照上一節回退；回退時這些服務一律 `reset-failed` 後 `restart`，之後同樣觀察。systemd 沒有回報 `NRestarts` 的服務不觀察（紀錄寫 `cannot watch`）。每次有服務重新啟動的套用因此多花約 15 秒；啟動超過 15 秒才失敗的應用仍看不到。
+- **等待重新啟動的提示**：見上方 `pending_restart`。只影響 `get` 的回答與頁面提示，不改 quadlet-lib 的 `pending-restart` 檔。
+- Cockpit helper 接受 2.0.8 做指定作業的重新套用（重新套用與鎖的程式和 2.0.7 相同）；較舊的 Cockpit 對 2.0.8 的套件回 `replay-unsupported`，所以裝置先更新 Cockpit，再更新改用 2.0.8 的套件。

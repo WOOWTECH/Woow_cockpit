@@ -1,7 +1,7 @@
 {
   "ha/pi-agent": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "woow_ha_pi_agent/config.yaml",
       "woow_ha_pi_agent/translations/zh-Hant.yaml"
@@ -9,14 +9,14 @@
   ],
   "podman/pi-agent": [
     "Woow_podman_pi_agent_package",
-    "cf4684b7f3434033cbc1a4723145e166df875ad1",
+    "3e955429f33a3a23637b53e57e1b016029483953",
     [
       "config/settings.json"
     ]
   ],
   "ha/emqx": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "emqx/config.yaml",
       "emqx/translations/zh-Hant.yaml"
@@ -24,14 +24,14 @@
   ],
   "podman/emqx": [
     "Woow_podman_emqx",
-    "3c6400f7f2885683a55d8a8306130a3a63663c61",
+    "57780d73d089887d05a49a1c27c84afaa730850a",
     [
       "config/settings.json"
     ]
   ],
   "ha/n8n": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "n8n/config.yaml",
       "n8n/translations/zh-Hant.yaml"
@@ -39,14 +39,14 @@
   ],
   "podman/n8n": [
     "Woow_podman_n8n",
-    "e694463c76e1ad806398259af33aa34f64ae92b4",
+    "0c8ac412d0aafeb4a161723ccb03a680b8f936fe",
     [
       "config/settings.json"
     ]
   ],
   "ha/nextcloud": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "woow-nextcloud-office/config.yaml",
       "woow-nextcloud-office/translations/zh-Hant.yaml"
@@ -54,14 +54,14 @@
   ],
   "podman/nextcloud": [
     "Woow_podman_nextcloud",
-    "bcd968b904a1b1a709dd36e051969d6c8c451cc0",
+    "d51cf847a2356984a5a9eae3ee870a2c011c4371",
     [
       "config/settings.json"
     ]
   ],
   "ha/odoo": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "odoo18ce/config.yaml",
       "odoo18ce/translations/zh-Hant.yaml"
@@ -69,14 +69,14 @@
   ],
   "podman/odoo": [
     "Woow_podman_odoo",
-    "39ce8d4221ae5bfe3ee1721af9d607002aa70697",
+    "e525691d651afac64ee19f954ce6a586b70220db",
     [
       "config/settings.json"
     ]
   ],
   "ha/litellm": [
     "Woow_ha_litellm",
-    "7ca42756e993209ef498a956c21857557e59703b",
+    "78fce233d256746fe98c894b3fb4581e22730782",
     [
       "litellm/config.yaml",
       "litellm/translations/zh-Hant.yaml"
@@ -84,7 +84,7 @@
   ],
   "podman/litellm": [
     "Woow_podman_litellm",
-    "937952837a677cb5e89c9887b490a08e0faa3b3f",
+    "a8e6d748b2aec0edab33f49190b7dac9e0b951c6",
     [
       "config/settings.json",
       "config/litellm.env.example"
@@ -92,7 +92,7 @@
   ],
   "ha/hermes-agent": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "woow-hermes/config.yaml",
       "woow-hermes/translations/zh-Hant.yaml"
@@ -100,14 +100,14 @@
   ],
   "podman/hermes-agent": [
     "Woow_podman_hermes",
-    "f42e053be5ea94f863c87c7efc0115701a5c4be7",
+    "2162a8911bfcf02c9fe5b32a917de225cde0612a",
     [
       "config/settings.json"
     ]
   ],
   "ha/omnigent": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "omnigent/config.yaml",
       "omnigent/translations/zh-Hant.yaml"
@@ -115,7 +115,7 @@
   ],
   "ha/code-server": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "woow_ha_code_server/config.yaml",
       "woow_ha_code_server/translations/zh-Hant.yaml"
@@ -123,14 +123,14 @@
   ],
   "podman/code-server": [
     "Woow_podman_code_server_package",
-    "cd6dfe078a7176460fdcb0ef4366e4359efe1ab7",
+    "fde177ec11c29bb7f61afdf3f8269ab4360ffa14",
     [
       "config/settings.json"
     ]
   ],
   "ha/headscale": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "headscale/config.yaml",
       "headscale/translations/zh-Hant.yaml"
@@ -138,7 +138,7 @@
   ],
   "podman/headscale": [
     "Woow_podman_vpn_headscale_package",
-    "9d65075c68fd8760340dc0f38a500572eca7114c",
+    "f580cf123a0fdbb56ca7b80c8e24ee3d9b086255",
     [
       "config/settings.json"
     ]
@@ -152,7 +152,7 @@
   ],
   "ha/tailscale": [
     "Woow_HA_App_Store",
-    "5bef8236504702c8e2af905c9266744043839a56",
+    "0c094c16b84fd9a6f2308db6ee69065103535794",
     [
       "woow-tailscale/config.yaml",
       "woow-tailscale/translations/zh-Hant.yaml"
@@ -160,7 +160,7 @@
   ],
   "podman/tailscale": [
     "Woow_podman_vpn_tailscale_package",
-    "918ee2286cc5766b14f6bac9f11fc7a725ff0c87",
+    "2503dda6839fafb54cf9d328535dc2979b463726",
     [
       "config/settings.json"
     ]
