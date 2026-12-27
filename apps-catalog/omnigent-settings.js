@@ -31,6 +31,7 @@ window.woowAppSettings = (() => {
     'mcp-https': 'MCP 對外網址必須使用 https://（只有 localhost 可以用 http://）。',
     'mcp-path': '請填部署的基底網址，不要在最後加上 /mcp。',
     'features-invalid': '功能旗標以逗號分隔，只能使用小寫英文字母、數字和底線；要關閉預設功能請寫 -名稱。',
+    'features-too-many': '功能旗標最多 32 個（用 -名稱 關閉的也算，重複的只算一次）。',
     'no-change': '設定沒有變更。',
     'busy': '設定正在套用中，請等目前的套用完成。',
     'secret-failed': '無法存取密碼的 podman secret，沒有做任何變更。',
