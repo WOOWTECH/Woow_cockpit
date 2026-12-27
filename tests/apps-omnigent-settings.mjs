@@ -102,6 +102,14 @@ try{
   await section.getByText('請填部署的基底網址，不要在最後加上 /mcp。').waitFor();
   assert.equal(await p.locator('#omnigent-mcp-public-base-url').getAttribute('aria-invalid'),'true');
   await p.locator('#omnigent-mcp-public-base-url').fill('');
+  // More than 32 feature names (settings.py features-too-many) is explained in Chinese, not the package's English.
+  await fx(()=>{window.fx.next={ok:false,code:'features-too-many',field:'features',message:'at most 32 feature names'};});
+  await p.locator('#omnigent-features').fill(Array.from({length:33},(_,i)=>`f${i}`).join(','));
+  await section.getByRole('button',{name:'儲存並套用'}).click();
+  await section.getByText('功能旗標最多 32 個（用 -名稱 關閉的也算，重複的只算一次）。').waitFor();
+  assert.equal(await p.locator('#omnigent-features').getAttribute('aria-invalid'),'true');
+  assert.equal(await section.getByText('at most 32 feature names').count(),0);
+  await p.locator('#omnigent-features').fill('usage_page,harness_install');
 
   // Password and URL: sent on stdin only, applied in the background, then reported.
   await p.locator('#omnigent-admin-password').fill('Typed-Password-9');
