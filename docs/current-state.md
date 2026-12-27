@@ -188,6 +188,15 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.28.1：Omnigent 設定頁接受全形逗號、超過長度的值直接顯示原因
+
+Omnigent 專用設定頁的兩個修正（PR #58、#59）。
+
+- **功能旗標接受全形逗號**：頁面原本只用半形逗號切開比對，同樣的旗標換個寫法（全形逗號「，」、大寫、前後空白、重複）會被當成有變更，送出後被套件拒絕，還顯示「需要新版 Cockpit」的誤導訊息。現在頁面先整理成和 Podman 套件、WOOW PaaS、Home Assistant add-on 相同的存法（以「,」或「，」分隔、去空白、英文轉小寫、重複只算一次）再比對，同樣的旗標直接顯示「設定沒有變更。」，確認框也改顯示實際會存的值。
+- **超過長度的值直接顯示原因**：功能旗標或密碼超過 1024 字元、網址超過 2048 字元、帳號超過 128 字元，或含 NUL 時，服務管理 helper 原本回錯誤，頁面因此顯示「結果未確認」。現在 helper 以套件同樣的拒絕代碼回答，頁面在該欄位顯示原因並標示欄位；這種值不會送到套件，也不會寫入任何東西，稽核紀錄記為 `refused:<代碼>`。剛好在上限的值照常交給套件判斷。
+- **怎麼更新**：和 2026.12.27.1 相同（`git pull --ff-only origin main` 後執行 `manage.py plan`、`install`、`verify`，登出再登入並強制重新整理）。這一版改了服務管理 helper，有 Apporo 雙入口的主機更新共同層後要以同一份來源再執行 `parallel-ingress/manage.py install`（見 [parallel-ingress/README.md](../parallel-ingress/README.md)）。
+- 驗證：`tests/test_services.py` 62 項、`tests/test_app_settings.py` 73 項、`tests/test_settings_parity.py` 16 項、`tests/test_apps_catalog_source.py` 與 CI 通過；兩個修正都在隔離的 Podman 測試 VM 上從真的 Omnigent 設定頁實測（全形與混合分隔、32／33 個名稱、只有分隔符號、超過與剛好在上限的值、實際套用與還原），並由作者以外的驗收者用另一組輸入核對，其中全形逗號的結果和 Podman 套件、WOOW PaaS、HA add-on 的處理逐一比對一致。Podman Omnigent 套件同時合併了「值和目前相同時回『設定沒有變更』」的修正（Woow_podman_omnigent_package #22）。還沒有在實際裝置上安裝這一版驗收。
+
 ## 2026.12.27.2：Omnigent 功能旗標超過上限的中文說明、三平台規格跟上 Podman 格式檢查
 
 Omnigent 專用設定頁的錯誤訊息補上中文，三平台共同設定規格的 Podman 固定來源更新到各 repo 現行 main（PR #56）。
