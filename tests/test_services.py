@@ -449,12 +449,48 @@ class AppSettingsContract(unittest.TestCase):
                      ['app-settings-show-password', 'user:alice', 'n8n.service']):
             with self.subTest(argv=argv), self.assertRaises(manager.ServiceError):
                 manager.main(argv)
-        bad = ('not json', '[]', '{"admin_password": 5}', '{"unknown": "x"}', json.dumps({'features': 'a' + chr(0) + 'b'}),
-               json.dumps({'admin_password': 'x' * 1025}), json.dumps({'base_url': 'x' * (64 * 1024)}))
+        bad = ('not json', '[]', '{"admin_password": 5}', '{"unknown": "x"}', json.dumps({'base_url': 'x' * (64 * 1024)}),
+               json.dumps({'features': 'a' * 2000, 'admin_password': 5}), json.dumps({'features': 'a' * 2000, 'x': 'y'}))
         for text in bad:
-            with self.subTest(text=text[:30]), self.assertRaises(manager.ServiceError):
+            with self.subTest(text=text[:30]), self.assertRaises(manager.ServiceError) as caught:
                 self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
+            self.assertNotIsInstance(caught.exception, manager.FieldRefusal)
         self.process.assert_not_called()
+
+    def test_values_longer_than_the_helper_takes_get_the_fields_own_refusal(self):
+        """A value over the helper's size (or with a NUL) is refused as the package refuses it, with the field, so the
+        page marks the field and explains it; nothing is sent to the package, and the attempt is audited."""
+        page = (Path(__file__).parents[1] / 'apps-catalog/omnigent-settings.js').read_text(encoding='utf-8')
+        refusals = dict(re.findall(r"^    '([a-z-]+)': '([^']*)',?$", page, re.M))
+        full = '\uff0c'.join(['a'] * 513)  # 1025 characters: what the page sends for 'a，' typed 513 times
+        cases = ((json.dumps({'features': full}), 'features', 'features-invalid'),
+                 (json.dumps({'features': 'usage_page,' + 'n' * 1014}), 'features', 'features-invalid'),
+                 (json.dumps({'features': 'usage' + chr(0) + '_page'}), 'features', 'features-invalid'),
+                 (json.dumps({'base_url': 'https://omni.example.com', 'features': ','.join(['abc'] * 300)}), 'features',
+                  'features-invalid'),
+                 (json.dumps({'admin_password': 'x' * 1025}), 'admin_password', 'password-too-long'),
+                 (json.dumps({'admin_password': 'Secret' + chr(0) + 'Value'}), 'admin_password', 'password-control'),
+                 (json.dumps({'admin_username': 'a' * 129}), 'admin_username', 'username-invalid'),
+                 (json.dumps({'base_url': 'https://' + 'h' * 2041}), 'base_url', 'url-invalid'),
+                 (json.dumps({'mcp_public_base_url': 'https://a' + chr(0)}), 'mcp_public_base_url', 'url-invalid'))
+        for text, field, code in cases:
+            with self.subTest(field=field, code=code, size=len(text)):
+                self.outputs({'/usr/bin/logger': ''})
+                got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], text)
+                self.assertEqual(got, {'ok': False, 'code': code, 'field': field, 'message': refusals[code]})
+                self.assertNotIn('error', got)  # an answer, not a helper failure the page reports as unconfirmed
+                self.assertFalse(self.commands('woowtech-app-settings'))
+                audit, = self.commands('/usr/bin/logger')
+                names = ','.join(sorted(json.loads(text)))
+                self.assertIn(f'action=settings-apply[{names}]', audit[-1])
+                self.assertIn(f'result=refused:{code}', audit[-1])
+                self.assertNotIn('Secret', ' '.join(audit))
+        # The sizes are the package's own: exactly at the limit the value goes to the package, which decides.
+        self.outputs({'woowtech-app-settings': '{"ok": false, "code": "features-invalid", "field": "features", '
+                                               '"error": "bad"}', '/usr/bin/logger': ''})
+        got = self.main_with_stdin(['app-settings-apply', 'user:alice', self.APP], json.dumps({'features': 'a' * 1024}))
+        self.assertEqual((got['code'], got['message']), ('features-invalid', 'bad'))
+        self.assertEqual(len(self.commands('woowtech-app-settings')), 1)
 
     def test_refusals_old_packages_garbage_and_timeouts(self):
         refusal = {'ok': False, 'code': 'password-too-short', 'field': 'admin_password', 'error': 'too short'}
