@@ -188,6 +188,15 @@ base1 manifest 的 API 版本不能當 Cockpit 套件版本；安裝程式從 dp
 
   細節見 [production-onboarding.md](backup/production-onboarding.md) 的「2026-11-14 全部應用補測」。
 
+## 2026.12.27.2：Omnigent 功能旗標超過上限的中文說明、三平台規格跟上 Podman 格式檢查
+
+Omnigent 專用設定頁的錯誤訊息補上中文，三平台共同設定規格的 Podman 固定來源更新到各 repo 現行 main（PR #56）。
+
+- **Omnigent 功能旗標超過上限**：功能旗標超過 32 個時，設定頁原本只顯示英文代碼 `features-too-many`，現在改成中文說明「功能旗標最多 32 個（用 -名稱 關閉的也算，重複的只算一次）」。只改這個訊息的顯示，存檔規則不變。
+- **三平台設定規格**：`app-settings/parity/sources.json` 的 10 個 Podman 來源改到現行 main。其中 EMQX、Nextcloud、Headscale 合併了存檔時的格式檢查（EMQX 的 ngrok 遠端位址、Nextcloud 的預設電話區碼、Headscale 的 MagicDNS 網域與 ngrok 網域），`profiles.json` 對應的 4 個欄位規則雜湊一起更新；另外 7 個只是設定引擎 2.0.8 的同步，不影響規格。Home Assistant 端的商店來源還沒變，固定值不動。`verify.py --public` 通過。這些檔案不安裝到裝置。
+- **怎麼更新**：和 2026.12.27.1 相同（`git pull --ff-only origin main` 後執行 `manage.py plan`、`install`、`verify`，登出再登入並強制重新整理）。這一版沒有改 helper，有 Apporo 雙入口的主機不用重新執行 `parallel-ingress/manage.py install`。
+- 驗證：規格測試 `tests/test_settings_parity.py` 16 項、`verify.py --public`（22 個固定來源）與 CI 通過；中文訊息在隔離的 Podman 測試 VM 上從真的 Omnigent 設定頁試過，並由作者以外的驗收者核對。還沒有在實際裝置上安裝這一版驗收。
+
 ## 2026.12.27.1：設定引擎 2.0.8（重新啟動後才停止也回退、等待重新啟動的提示）與三平台規格更新
 
 服務管理 helper 接受套件內的設定引擎 2.0.8 做指定作業的重新套用，引擎正本更新到 2.0.8，三平台共同設定規格的固定來源更新到各平台現行版本（PR #54）。
