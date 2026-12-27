@@ -94,7 +94,7 @@
         "type": "text",
         "default": "",
         "when": "install",
-        "policy": "a5e8957218439c09998ffc1ae107539dfe863303c62c228df5b649998376ccb7"
+        "policy": "64e316887295abafaabb08549a57c5ea6103d3cd9cc2882688352bb3262daf88"
       }
     }
   },
@@ -268,7 +268,7 @@
         "label": "預設電話地區",
         "type": "text",
         "when": "runtime",
-        "policy": "689545e60481841be97e10cf89716391b19c44869b50580c13ad03a9173af323"
+        "policy": "703bdcfef3552e4f8794ed890921b79915dc6e5b9df28929e3441f1a34aff20a"
       }
     }
   },
@@ -722,7 +722,7 @@
         "default": "ts.local",
         "when": "install",
         "required": true,
-        "policy": "c13b10bdcc6f7c0de9919f70a59b6628d1f97a28354cebd96c23b340c2dde589"
+        "policy": "850d9ce361a77f54e50ebc0f7bf4fffcbd6ed17e1226aca94fad0856d917e5ea"
       },
       "dns_nameservers": {
         "label": "DNS 伺服器",
@@ -785,7 +785,7 @@
         "type": "text",
         "default": "",
         "when": "install",
-        "policy": "d898ec079190aee29a0e822a8aade2a2269de1948bd9df1d46a019649ee89069"
+        "policy": "687253103bce766f7d75e6cd77659f389246e4e6ac3a1870d4ebfbb8a4c01bf9"
       }
     }
   },

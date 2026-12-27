@@ -9,7 +9,7 @@
   ],
   "podman/pi-agent": [
     "Woow_podman_pi_agent_package",
-    "3e955429f33a3a23637b53e57e1b016029483953",
+    "014fdce0f54c267901db3a2a09eb248127dc5d2c",
     [
       "config/settings.json"
     ]
@@ -24,7 +24,7 @@
   ],
   "podman/emqx": [
     "Woow_podman_emqx",
-    "57780d73d089887d05a49a1c27c84afaa730850a",
+    "25a2352d24a7973b200a1abdfa431c87ecfe1fe5",
     [
       "config/settings.json"
     ]
@@ -39,7 +39,7 @@
   ],
   "podman/n8n": [
     "Woow_podman_n8n",
-    "0c8ac412d0aafeb4a161723ccb03a680b8f936fe",
+    "67ccd827ecd86d92fd242c0dc5e9d7b980dabfd5",
     [
       "config/settings.json"
     ]
@@ -54,7 +54,7 @@
   ],
   "podman/nextcloud": [
     "Woow_podman_nextcloud",
-    "d51cf847a2356984a5a9eae3ee870a2c011c4371",
+    "947e5e886126bfef6edff64e4a6d32e1a7bccdcc",
     [
       "config/settings.json"
     ]
@@ -69,7 +69,7 @@
   ],
   "podman/odoo": [
     "Woow_podman_odoo",
-    "e525691d651afac64ee19f954ce6a586b70220db",
+    "5589c5f19710c4afa2df495c9920c14783a5788e",
     [
       "config/settings.json"
     ]
@@ -84,7 +84,7 @@
   ],
   "podman/litellm": [
     "Woow_podman_litellm",
-    "a8e6d748b2aec0edab33f49190b7dac9e0b951c6",
+    "1e60730de28202b0e415432d739b3dfd78055c85",
     [
       "config/settings.json",
       "config/litellm.env.example"
@@ -123,7 +123,7 @@
   ],
   "podman/code-server": [
     "Woow_podman_code_server_package",
-    "fde177ec11c29bb7f61afdf3f8269ab4360ffa14",
+    "23b73a360874ed8b7d333103decc55cbe38b943c",
     [
       "config/settings.json"
     ]
@@ -138,14 +138,14 @@
   ],
   "podman/headscale": [
     "Woow_podman_vpn_headscale_package",
-    "f580cf123a0fdbb56ca7b80c8e24ee3d9b086255",
+    "de57cc5981714872ed82b4d3c2119d6b32bb9f74",
     [
       "config/settings.json"
     ]
   ],
   "podman/woowtechbot": [
     "Woow_podman_woowtechbot",
-    "996b39e4aefaa56dfa34448a88fd4404e9e22c1e",
+    "8b31d39940ab46d8e3287a2eaab9283f0d66a28a",
     [
       "config/settings.json"
     ]
@@ -160,7 +160,7 @@
   ],
   "podman/tailscale": [
     "Woow_podman_vpn_tailscale_package",
-    "2503dda6839fafb54cf9d328535dc2979b463726",
+    "77b5a2dbfc63e1092f634b93901d3e48c34aced0",
     [
       "config/settings.json"
     ]
