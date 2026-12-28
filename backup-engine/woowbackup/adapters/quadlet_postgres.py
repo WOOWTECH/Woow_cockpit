@@ -112,7 +112,7 @@ HINT_TIMEOUT = 3
 SPACE_RESERVE = 512 * 1024 * 1024
 SMALL_OUTPUT = 1024 * 1024        # psql, pg_isready, systemctl show, podman load --quiet
 INSPECT_OUTPUT = 4 * 1024 * 1024  # podman image inspect
-TAR_OVERHEAD = 1024               # per member of a volume export: 512-byte header + up to 511 bytes padding
+TAR_OVERHEAD = 2048               # PAX header + member header + padding (same owner-side tar as host directories)
 # Per member of a host directory tar (GNU tar --format=posix): a PAX extended header (two blocks: its header and
 # the atime/ctime/mtime records) before every member header, plus padding. Measured in the lab: 1,759 bytes per
 # member for 33,662 small files.
@@ -1083,7 +1083,7 @@ class QuadletPostgresAdapter(Adapter):
         return total
 
     def _volume_size(self, name):
-        """Size of the volume's export tar: file data plus a header and padding per member (review finding CR-15:
+        """Estimate of the volume's PAX tar: file data plus PAX/member headers and padding (review finding CR-15:
         `du --apparent-size` alone was ~10x too small for many small files)."""
         result = self.runner.podman('volume', 'inspect', '--format', '{{.Mountpoint}}', name,
                                     timeout=SHORT_TIMEOUT, check=False, max_output=SMALL_OUTPUT)
@@ -2472,8 +2472,8 @@ class QuadletPostgresAdapter(Adapter):
         dest = staging / 'volumes' / f'{name}.tar'
         self.log(f'匯出資料卷 {name}')
         with _create(dest) as handle:
-            self.runner.relay(['volume', 'export', name], stdout=handle, timeout=EXPORT_TIMEOUT,
-                              max_output=self._output_budget(staging))
+            self.runner.volume_pack(self._volume_mountpoint(name), stdout=handle, timeout=EXPORT_TIMEOUT,
+                                    max_output=self._output_budget(staging))
             handle.flush()
             os.fsync(handle.fileno())
         if dest.stat().st_size < 1024:

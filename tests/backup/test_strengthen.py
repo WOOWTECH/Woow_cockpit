@@ -204,7 +204,7 @@ class StrengthOwner(FakeOwner):
 
     # ------------------------------------------------------------- commands
     def podman(self, args, data, stdout):
-        if args[0] == 'unshare' and args[1:5] == [PYTHON, '-I', '-c', DIR_HELPER]:
+        if args[0] == 'unshare' and args[1:6] == [PYTHON, '-I', '-c', DIR_HELPER, 'digestvol']:
             op, target = args[5], args[6]
             assert op == 'digestvol', op
             name = target.split('/volumes/', 1)[1].split('/', 1)[0]
@@ -412,7 +412,8 @@ class DigestBackupTests(StrengthCase):
         stop = self.index_of(argvs, is_stop)
         start = self.index_of(argvs, is_start)
         dump = self.index_of(argvs, lambda a: 'pg_dump' in a)
-        export = self.index_of(argvs, lambda a: 'export' in a and 'woowbk-demo-files' in a)
+        export = self.index_of(argvs, lambda a: 'packvol' in a
+                               and a[-1].endswith('/volumes/woowbk-demo-files/_data'))
         sql = [i for i, a in enumerate(argvs) if is_digest_sql(a)]
         files = [i for i, a in enumerate(argvs) if is_volume_digest(a)]
         self.assertTrue(sql and files)

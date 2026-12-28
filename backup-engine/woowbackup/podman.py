@@ -271,6 +271,7 @@ main()
 #                                  other siblings up to 50 (`more` counts the rest; review M4)
 #   digest <rel> <flags> [glob...] files-digest of the directory: one line per entry (see digests.py), sorted by path
 #   digestvol <abs> <flags> [glob...]  the same for a volume's mount point (an absolute path podman reported)
+#   packvol <abs>                    PAX tar of that volume, without a root directory entry
 #                                  flags: comma-separated `root` (list the top directory itself), `nosetid` (setuid and
 #                                  setgid of non-directories are not compared: a volume restore drops them), or `-`
 DIR_HELPER = r'''
@@ -279,6 +280,7 @@ TAR = '/usr/bin/tar'
 CODES = {'not-found': 3, 'not-dir': 4, 'bad-path': 6, 'bad-command': 8, 'exists': 9, 'not-empty': 10, 'tar': 11,
          'mount': 12, 'limit': 13, 'changed': 14}
 MAX_ENTRIES = 2000000
+MAX_VOLUME_ENTRIES = 4000000  # nested.MAX_VOLUME_MEMBERS; export and admission have the same bound
 SEG = re.compile(r'[A-Za-z0-9._@+-]{1,255}\Z')
 TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 SIBLING = re.compile(r'\.woowbk-(new|old|del)-([A-Za-z0-9][A-Za-z0-9._-]{0,63})\Z')
@@ -374,7 +376,7 @@ def sync_fs(fd):
     if fn(fd) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err))
-def scan(dfd, files):
+def scan(dfd, files, *, volume=False):
     """Walk the directory open at dfd without following symlinks; a mount point below it is reported and not
     entered. files=True also counts entries, bytes of regular files (hard links once) and entries with ACLs."""
     root = mount_key(dfd)
@@ -397,6 +399,8 @@ def scan(dfd, files):
         if not files:
             continue
         out['members'] += len(kept) + len(names)
+        if volume and out['members'] - 1 > MAX_VOLUME_ENTRIES:
+            die('limit', 'more than %d entries' % MAX_VOLUME_ENTRIES)
         os.fchdir(fd)
         for name in kept + names + (['.'] if top == '.' else []):
             try:
@@ -406,6 +410,10 @@ def scan(dfd, files):
                 pass
         for name in names:
             st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if volume and not same_mount(mount_key(fd, name), root):
+                die('mount', shown(os.path.join(top, name)))
+            if volume and stat.S_ISSOCK(st.st_mode):
+                die('tar', 'socket cannot be archived')
             if stat.S_ISREG(st.st_mode) and (st.st_nlink < 2 or (st.st_dev, st.st_ino) not in seen):
                 out['bytes'] += st.st_size
                 if st.st_nlink > 1:
@@ -428,12 +436,60 @@ def remove(pfd, name, checked=False):
         one_filesystem(pfd, name)
     shutil.rmtree(name, dir_fd=pfd)
     os.fsync(pfd)
+def pack_argv():
+    return [TAR, '--create', '--file=-', '--format=posix', '--numeric-owner', '--xattrs', '--no-acls',
+            '--no-selinux', '--one-file-system']
 def op_pack(rel):
     pfd, name, _ = parent(rel)
     dfd = os.open(name, DIRFLAGS, dir_fd=pfd)
     os.fchdir(dfd)
-    os.execv(TAR, [TAR, '--create', '--file=-', '--format=posix', '--numeric-owner', '--xattrs', '--no-acls',
-                   '--no-selinux', '--one-file-system', '.'])
+    os.execv(TAR, pack_argv() + ['.'])
+def volume_dir(path):
+    # Podman supplies the mount point, never archive data. Still walk every component without following links;
+    # all opens run as the owner in podman unshare, never as host root.
+    if (not path.startswith('/') or path == '/' or path.startswith('//') or os.path.normpath(path) != path
+            or len(path) > 4096 or any(ch in path for ch in '\0\n')):
+        die('bad-path')
+    fd = os.open('/', DIRFLAGS)
+    try:
+        for part in path[1:].split('/'):
+            nfd = os.open(part, DIRFLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+def op_packvol(path):
+    dfd = volume_dir(path)
+    try:
+        found = scan(dfd, True, volume=True)
+        if found['mounts'] or found['more_mounts']:
+            die('mount', found['mounts'][0])
+        os.fchdir(dfd)
+        # A volume's top directory belongs to volume create, not to this archive. Stream its children as NUL
+        # names (including dotfiles); no shell, argv-size limit, option interpretation, or temporary tar/list.
+        # GNU tar retains ns PAX mtime, hard links and user xattrs, unlike podman volume export's integer mtime.
+        # The native volume format retains mtime and user xattrs; atime/ctime have never been restorable
+        # (nested._volume_info drops them). Do not introduce those volatile, unrepresentable fields into the
+        # producer: a read changes atime and extraction necessarily changes ctime. Keep the exact ns mtime.
+        with subprocess.Popen(pack_argv() + ['--pax-option=delete=atime,delete=ctime', '--sort=name',
+                                            '--null', '--verbatim-files-from', '--files-from=-'],
+                              stdin=subprocess.PIPE) as proc:
+            try:
+                # Sort both levels: otherwise the first archived name of a hard-linked inode can vary with
+                # filesystem insertion order and disagree with an independent canonical inventory.
+                for name in sorted(os.listdir(dfd), key=os.fsencode):
+                    proc.stdin.write(b'./' + os.fsencode(name) + b'\0')
+                proc.stdin.close()
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            if proc.wait() != 0:
+                die('tar', 'exit %d' % proc.returncode)
+    finally:
+        os.close(dfd)
 def op_measure(rel, files):
     pfd, name, _ = parent(rel)
     dfd = os.open(name, DIRFLAGS, dir_fd=pfd)
@@ -680,6 +736,8 @@ def main():
     try:
         if op == 'pack' and len(args) == 1:
             op_pack(args[0])
+        elif op == 'packvol' and len(args) == 1:
+            op_packvol(args[0])
         elif op in ('measure', 'mounts') and len(args) == 1:
             op_measure(args[0], op == 'measure')
         elif op == 'unpack' and len(args) == 2:
@@ -1367,6 +1425,26 @@ class OwnerRunner:
                           stdout=stdout, timeout=timeout, check=False, max_output=max_output, abort=abort)
         if result.returncode:
             raise self._dir_failure(result, rel_path, '讀取')
+
+    def volume_pack(self, mountpoint, *, stdout, timeout=3 * 3600, max_output=None, abort=None):
+        """PAX volume tar, without a root entry, read only inside the owner's user namespace. The caller must
+        obtain mountpoint from podman inspect and validate this untrusted stream with nested.check_volume."""
+        if (not isinstance(mountpoint, str) or not mountpoint.startswith('/') or mountpoint.startswith('//')
+                or mountpoint == '/' or os.path.normpath(mountpoint) != mountpoint
+                or len(mountpoint) > 4096 or any(ch in mountpoint for ch in '\0\n')):
+            raise BackupError('job-failed', '資料卷的掛載位置格式不正確。')
+        result = self.run([PYTHON, '-I', '-c', FILE_HELPER, 'relay', *self._dir_argv('packvol', mountpoint)],
+                          stdout=stdout, timeout=timeout, check=False, max_output=max_output, abort=abort)
+        if result.returncode:
+            code = DIR_HELPER_ERRORS.get(result.returncode)
+            if code == 'not-found':
+                raise BackupError('not-found', '找不到資料卷的內容。')
+            if code == 'limit':
+                raise BackupError('limit-exceeded', '資料卷的項目超過 4,000,000 個，無法匯出。')
+            if code == 'mount':
+                raise BackupError('incompatible', '資料卷中有其他掛載點，無法完整匯出，已停止。')
+            raise CommandError(f'無法以擁有者身分匯出資料卷（結束碼 {result.returncode}）。',
+                               returncode=result.returncode, stderr=result.stderr, command='owner-dir packvol')
 
     @staticmethod
     def _digest_args(root, nosetid, exclude):
