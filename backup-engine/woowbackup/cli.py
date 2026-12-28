@@ -232,7 +232,8 @@ SPECS = {
     'restore-start': {'backup_id': (REQUIRED, v_backup_id), 'apps': (REQUIRED, v_apps),
                       'request_id': (REQUIRED, v_request_id), 'confirm': (REQUIRED, v_true),
                       'key': (OPTIONAL, v_key), 'save_key': (OPTIONAL, v_bool),
-                      'allow_no_safety': (OPTIONAL, v_bool), 'accept_unauthenticated': (OPTIONAL, v_bool),
+                      'allow_no_safety': (OPTIONAL, v_bool), 'require_encrypted_safety': (OPTIONAL, v_bool),
+                      'accept_unauthenticated': (OPTIONAL, v_bool),
                       'acknowledged': (OPTIONAL, v_acknowledged)},
     'job-status': {'job_id': (REQUIRED, v_job_id)},
     'job-cancel': {'job_id': (REQUIRED, v_job_id), 'after_this': (OPTIONAL, v_bool)},
@@ -962,6 +963,8 @@ def cmd_verify_start(svc, req):
 
 
 def cmd_restore_start(svc, req):
+    if req.get('require_encrypted_safety') and (req.get('allow_no_safety') or len(req['apps']) != 1):
+        raise BackupError('invalid-request', 'Strict safety requires one app and cannot be skipped.')
     meta = svc.storage.get(req['backup_id'])
     flows.resolve_apps(svc.catalog(), req['apps'])
     header = svc.archive.read_header(svc.storage.archive_path(req['backup_id']))
@@ -976,9 +979,11 @@ def cmd_restore_start(svc, req):
         svc.keys.import_key(key_text)
         key_text = None
     confirm_restore(svc, req, header, key_text, meta)
-    created = ensure_key(svc, 'restore') if _needs_safety_key(svc, req['apps']) else False
+    created = ensure_key(svc, 'restore') if req.get('require_encrypted_safety') or _needs_safety_key(svc, req['apps']) else False
     apps = list(req['apps'])
     params = {'backup_id': req['backup_id'], 'apps': apps, 'key_provided': key_text is not None}
+    if req.get('require_encrypted_safety'):
+        params['require_encrypted_safety'] = True
     if req.get('allow_no_safety'):
         params['allow_no_safety'] = True
     if req.get('accept_unauthenticated'):

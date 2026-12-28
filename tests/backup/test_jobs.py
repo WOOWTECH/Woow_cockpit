@@ -231,6 +231,19 @@ class StartJobTests(JobCase):
         self.assertEqual(later['deduplicated'], False)
         self.assertNotEqual(later['job_id'], first['job_id'])
 
+    def test_strict_restore_request_cannot_rebind_source_or_safety_policy(self):
+        strict = {'backup_id': 'source-one', 'apps': ['mig-vpn-hs-return'],
+                  'require_encrypted_safety': True}
+        first = self.start(job_type='restore', params=strict, request_id='req-vpn-strict-01')
+        same = self.start(job_type='restore', params=dict(strict), request_id='req-vpn-strict-01')
+        self.assertEqual(same['job_id'], first['job_id'])
+        self.assertTrue(same['deduplicated'])
+        for params in (dict(strict, backup_id='source-two'),
+                       dict(strict, apps=['mig-vpn-ts-return']),
+                       {'backup_id': 'source-one', 'apps': ['mig-vpn-hs-return']}):
+            with self.subTest(params=params), self.assertRaises(BackupError):
+                self.start(job_type='restore', params=params, request_id='req-vpn-strict-01')
+
     def test_busy_while_another_job_is_active(self):
         first = self.start()
         self.active_units.add(f'woowtech-backup-{first["job_id"]}.service')

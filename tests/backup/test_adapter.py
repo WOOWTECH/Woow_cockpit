@@ -235,7 +235,8 @@ class FakeOwner:
 
     @staticmethod
     def text(inner):
-        return ' '.join('HELPER' if part == HELPER else part for part in inner)
+        return ' '.join('HELPER' if part == HELPER else 'DIRHELPER' if part == podman.DIR_HELPER else part
+                        for part in inner)
 
     def argvs(self):
         return [call['argv'] for call in self.calls]
@@ -447,6 +448,9 @@ class FakeOwner:
                     self.units[unit] = 'inactive'
             return ok
         if cmd == 'unshare':
+            if args[1:6] == [PYTHON, '-I', '-c', podman.DIR_HELPER, 'packvol']:
+                name = Path(args[6]).parent.name
+                return self.out(0, self.volumes[name], stdout)
             if args[1:3] == ['cat', '/proc/self/uid_map'] or args[1:3] == ['cat', '/proc/self/gid_map']:
                 return self.out(0, self.id_map.encode(), stdout)
             if args[1:4] == ['du', '-s', '--inodes']:
@@ -636,7 +640,8 @@ GOLDEN_BACKUP = [
     psql('SHOW server_version'),
     [PODMAN, 'exec', 'woowbk-demo-db', 'pg_dump', '-w', '-U', 'notes', '-d', 'notes', '-Fc'],
     [PODMAN, 'exec', '-i', 'woowbk-demo-db', 'pg_restore', '-f', '/dev/null'],
-    helper('relay', PODMAN, 'volume', 'export', 'woowbk-demo-files'),
+    [PODMAN, 'volume', 'inspect', '--format', '{{.Mountpoint}}', 'woowbk-demo-files'],
+    helper('relay', PODMAN, 'unshare', PYTHON, '-I', '-c', podman.DIR_HELPER, 'packvol', FILES_MOUNT),
     [PODMAN, 'secret', 'inspect', '--showsecret', '--format', '{{.SecretData}}', 'woowbk-demo-db-password'],
     [PODMAN, 'secret', 'inspect', '--showsecret', '--format', '{{.SecretData}}', 'woowbk-demo-app-key'],
     helper('read', '.config/woowbk-demo/app.env', '16777216'),
@@ -705,7 +710,7 @@ class BackupTests(AdapterCase):
         self.assertNotIn('Command was', self.everything_logged())
 
     def test_writers_restarted_whatever_step_fails(self):
-        for needle in ('pg_dump', 'pg_restore -f /dev/null', 'volume export', 'secret inspect',
+        for needle in ('pg_dump', 'pg_restore -f /dev/null', 'DIRHELPER packvol', 'secret inspect',
                        'HELPER read .config/woowbk-demo/app.env', 'SHOW server_version_num'):
             with self.subTest(step=needle):
                 owner = FakeOwner()
@@ -755,7 +760,7 @@ class BackupTests(AdapterCase):
         self.assertIn('資料庫服務 woowbk-demo-db.service 在備份過程中停止', self.everything_logged())
 
     def test_healthy_database_is_left_alone_after_a_failed_backup(self):
-        self.owner.fail = [('volume export', 1)]
+        self.owner.fail = [('DIRHELPER packvol', 1)]
         with self.assertRaises(BackupError):
             self.run_backup()
         verbs = [(a[2], a[-1]) for a in self.owner.argvs() if a[0] == SYSTEMCTL and a[2] in ('start', 'restart')]
@@ -1348,7 +1353,7 @@ class ReviewRegressionTests(AdapterCase):
         by_tool = {}
         for call in self.owner.calls:
             argv = call['argv']
-            key = 'pg_dump' if 'pg_dump' in argv else 'export' if 'export' in argv else \
+            key = 'pg_dump' if 'pg_dump' in argv else 'export' if 'packvol' in argv else \
                 'save' if argv[:2] == [PODMAN, 'save'] else 'psql' if 'psql' in argv else \
                 'secret' if argv[:3] == [PODMAN, 'secret', 'inspect'] else None
             if key:
